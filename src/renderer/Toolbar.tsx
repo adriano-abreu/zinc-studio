@@ -1,0 +1,169 @@
+import { useEffect, useState } from 'react';
+import { Icon } from './icons';
+import { loadPrefs, savePrefs, type CapturePrefs } from './prefs';
+import type { Source } from './types';
+
+type Mode = 'screen' | 'window' | 'area' | null;
+type Popover = 'windows' | 'mic' | 'settings' | null;
+
+const BAR_HEIGHT = 84;
+const POPOVER_HEIGHT = { windows: 460, mic: 300, settings: 260 } as const;
+
+/** Floating capture toolbar: pick what to record and the audio inputs. */
+export function Toolbar() {
+  const [prefs, setPrefs] = useState<CapturePrefs>(loadPrefs);
+  const [mode, setMode] = useState<Mode>(null);
+  const [popover, setPopover] = useState<Popover>(null);
+  const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
+  const [windows, setWindows] = useState<Source[] | null>(null);
+
+  const update = (p: Partial<CapturePrefs>) =>
+    setPrefs((cur) => {
+      const next = { ...cur, ...p };
+      savePrefs(next);
+      return next;
+    });
+
+  useEffect(() => {
+    navigator.mediaDevices.enumerateDevices().then((d) => setMics(d.filter((x) => x.kind === 'audioinput')));
+    const off = window.zinc.onPickCancelled(() => setMode(null));
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (popover) open(null);
+      else if (mode) cancelMode();
+      else window.zinc.closeToolbar();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      off();
+      window.removeEventListener('keydown', onKey);
+    };
+  });
+
+  function open(p: Popover) {
+    setPopover(p);
+    window.zinc.resizeToolbar(p ? POPOVER_HEIGHT[p] : BAR_HEIGHT);
+  }
+
+  function cancelMode() {
+    window.zinc.cancelPick();
+    setMode(null);
+    open(null);
+  }
+
+  function choose(m: Exclude<Mode, null>) {
+    if (mode === m) return cancelMode();
+    setMode(m);
+    if (m === 'window') {
+      window.zinc.cancelPick();
+      setWindows(null);
+      open('windows');
+      window.zinc.listSources().then((s) => setWindows(s.filter((x) => x.kind === 'window' && x.name.trim())));
+    } else {
+      open(null);
+      window.zinc.startPick(m);
+    }
+  }
+
+  const micName = prefs.micId ? mics.find((m) => m.deviceId === prefs.micId)?.label || 'Microfone' : 'Sem microfone';
+
+  return (
+    <div className="toolbar-root">
+      {popover === 'windows' && (
+        <div className="popover windows-popover">
+          <div className="popover-head">
+            <strong>Escolha uma janela</strong>
+            <span className="muted small">Zoom automático só funciona gravando a tela ou uma área.</span>
+          </div>
+          <div className="window-grid">
+            {windows === null && <p className="muted small">Carregando janelas…</p>}
+            {windows?.map((w) => (
+              <button
+                key={w.id}
+                className="window-card"
+                onClick={() => window.zinc.beginRecording({ kind: 'window', sourceId: w.id, ...prefs })}
+              >
+                <img src={w.thumbnail} alt="" />
+                <span>
+                  {w.icon && <img className="source-icon" src={w.icon} alt="" />}
+                  {w.name}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {popover === 'mic' && (
+        <div className="popover menu-popover" style={{ left: 330 }}>
+          {[{ deviceId: '', label: 'Sem microfone' } as MediaDeviceInfo, ...mics].map((m) => (
+            <button
+              key={m.deviceId || 'none'}
+              className={`menu-item ${prefs.micId === m.deviceId ? 'on' : ''}`}
+              onClick={() => {
+                update({ micId: m.deviceId });
+                open(null);
+              }}
+            >
+              {m.label || 'Microfone'}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {popover === 'settings' && (
+        <div className="popover menu-popover" style={{ right: 12 }}>
+          <span className="menu-label">Contagem regressiva</span>
+          {[0, 3, 5, 10].map((s) => (
+            <button
+              key={s}
+              className={`menu-item ${prefs.countdown === s ? 'on' : ''}`}
+              onClick={() => {
+                update({ countdown: s });
+                open(null);
+              }}
+            >
+              {s === 0 ? 'Sem contagem' : `${s} segundos`}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="toolbar">
+        <button className="tb-close" title="Fechar (Esc)" onClick={() => window.zinc.closeToolbar()}>
+          <Icon name="close" size={14} />
+        </button>
+        <span className="tb-sep" />
+        <ModeButton icon="monitor" label="Tela" active={mode === 'screen'} onClick={() => choose('screen')} />
+        <ModeButton icon="window" label="Janela" active={mode === 'window'} onClick={() => choose('window')} />
+        <ModeButton icon="area" label="Área" active={mode === 'area'} onClick={() => choose('area')} />
+        <span className="tb-sep" />
+        <button className={`tb-pill ${popover === 'mic' ? 'open' : ''}`} onClick={() => open(popover === 'mic' ? null : 'mic')}>
+          <Icon name={prefs.micId ? 'mic' : 'mic-off'} />
+          <span className="tb-pill-text">{micName}</span>
+        </button>
+        <button className={`tb-pill ${prefs.systemAudio ? '' : 'off'}`} onClick={() => update({ systemAudio: !prefs.systemAudio })}>
+          <Icon name={prefs.systemAudio ? 'speaker' : 'speaker-off'} />
+          <span className="tb-pill-text">{prefs.systemAudio ? 'Áudio do sistema' : 'Sem áudio do sistema'}</span>
+        </button>
+        <span className="tb-sep" />
+        <button className={`tb-icon ${popover === 'settings' ? 'open' : ''}`} title="Opções" onClick={() => open(popover === 'settings' ? null : 'settings')}>
+          <Icon name="timer" />
+          <span className="tb-badge">{prefs.countdown ? `${prefs.countdown}s` : '–'}</span>
+        </button>
+        <button className="tb-icon" title="Projetos" onClick={() => window.zinc.showProjects()}>
+          <Icon name="folder" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ModeButton({ icon, label, active, onClick }: { icon: string; label: string; active: boolean; onClick: () => void }) {
+  return (
+    <button className={`tb-mode ${active ? 'on' : ''}`} onClick={onClick}>
+      <Icon name={icon} size={20} />
+      <span>{label}</span>
+    </button>
+  );
+}
