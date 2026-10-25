@@ -27,7 +27,7 @@ export const DEFAULT_LOOK: Look = {
   clickVolume: 0.6,
   cursorMotion: 'smooth',
   cursorSize: 1,
-  cursorStyle: 'arrow',
+  cursorStyle: 'arrow-dark',
   hideIdleCursor: false,
   idleDelay: 2,
   loopCursor: false,

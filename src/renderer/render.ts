@@ -397,8 +397,10 @@ function drawCursor(f: FrameInput, L: Layout) {
   ctx.restore();
 }
 
-// Classic arrow pointer, tip at the origin, in a 12x20 box.
-const ARROW = new Path2D('M0 0 L0 16.5 L4 12.8 L6.9 19.4 L9.6 18.2 L6.8 11.8 L12 11.8 Z');
+// macOS-style arrow from OpenScreen (MIT, src/assets/cursors/Cursor=Default.svg), in its
+// 32x32 box: a rounded outline and the body inside it. The tip sits near (15.5, 14.4).
+const ARROW_OUTLINE = new Path2D('M16.501 13.8601L24.884 22.2611C25.937 23.3171 25.19 25.1191 23.699 25.1191L22.475 25.119L23.6908 28.0067C23.9038 28.5127 23.9068 29.0727 23.6998 29.5817C23.4918 30.0917 23.0978 30.4897 22.5898 30.7027C22.3338 30.8097 22.0658 30.8637 21.7918 30.8637C20.9608 30.8637 20.2158 30.3687 19.8938 29.6027L18.616 26.565L17.784 27.3031C16.703 28.2591 15 27.4921 15 26.0481V14.4811C15 13.6971 15.947 13.3051 16.501 13.8601Z');
+const ARROW_BODY = new Path2D('M15.9995 15.1292C15.9995 14.9982 16.1585 14.9322 16.2505 15.0252L24.1585 22.9502C24.5895 23.3822 24.2835 24.1192 23.6735 24.1192L20.9695 24.1177L22.7691 28.3936C22.9961 28.9336 22.7421 29.5546 22.2031 29.7806C21.6621 30.0076 21.0421 29.7546 20.8161 29.2156L18.9985 24.8917L17.1385 26.5392C16.7225 26.9072 16.0806 26.6507 16.0065 26.1274L15.9995 26.0262V15.1292Z');
 
 /** The editor's own cursor, in one of the cursor styles. */
 function drawPointer(ctx: CanvasRenderingContext2D, x: number, y: number, k: number, style: Look['cursorStyle'], tilt: number) {
@@ -420,14 +422,15 @@ function drawPointer(ctx: CanvasRenderingContext2D, x: number, y: number, k: num
     ctx.strokeStyle = 'rgba(9,9,11,0.55)';
     ctx.stroke();
   } else {
+    // Scaled up a little so it matches the old 20px-tall arrow, tip on the origin.
     const dark = style === 'arrow-dark';
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = 1.4;
-    ctx.strokeStyle = dark ? '#ffffff' : '#09090b';
-    ctx.fillStyle = dark ? '#09090b' : '#ffffff';
-    ctx.fill(ARROW);
+    ctx.scale(1.15, 1.15);
+    ctx.translate(-15.5, -14.4);
+    ctx.fillStyle = dark ? '#ffffff' : '#09090b';
+    ctx.fill(ARROW_OUTLINE, 'evenodd');
     ctx.shadowColor = 'transparent';
-    ctx.stroke(ARROW);
+    ctx.fillStyle = dark ? '#09090b' : '#ffffff';
+    ctx.fill(ARROW_BODY, 'evenodd');
   }
   ctx.restore();
 }
