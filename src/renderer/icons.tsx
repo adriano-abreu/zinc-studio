@@ -50,6 +50,7 @@ const PATHS: Record<string, string> = {
   preset: 'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4',
   edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
   sidebar: 'M3 4h18v16H3zM15 4v16',
+  mouse: 'M12 3a6 6 0 0 0-6 6v6a6 6 0 0 0 12 0V9a6 6 0 0 0-6-6ZM12 7v4',
 };
 
 export function Icon({ name, size = 16 }: { name: string; size?: number }) {
