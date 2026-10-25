@@ -190,6 +190,8 @@ export type RecordRequest = {
 export type RecordStart = {
   kind: RecordRequest['kind'];
   sourceId: string;
+  /** The display the recording is on; system audio is taken from it. */
+  screenSourceId: string;
   displayId: string;
   crop: Crop | null;
   micId: string;
@@ -238,7 +240,7 @@ declare global {
       onStop(fn: () => void): () => void;
       onCancel(fn: () => void): () => void;
       toggleNotes(): Promise<void>;
-      nativeStart(displayId: string, crop: Crop | null): Promise<{ startedAt: number } | null>;
+      nativeStart(displayId: string, crop: Crop | null, windowSourceId?: string): Promise<{ startedAt: number } | null>;
       nativeStop(): Promise<void>;
       nativeDiscard(): Promise<void>;
       nativeSave(audio: ArrayBuffer | null, audioOffset: number, meta: Partial<Project>, webcam: ArrayBuffer | null): Promise<Project>;

@@ -30,7 +30,7 @@ contextBridge.exposeInMainWorld('zinc', {
   onCancel: (fn: () => void) => on('recording:cancel', fn),
   toggleNotes: () => ipcRenderer.invoke('notes:toggle'),
 
-  nativeStart: (displayId: string, crop: unknown) => ipcRenderer.invoke('native:start', displayId, crop),
+  nativeStart: (displayId: string, crop: unknown, windowSourceId?: string) => ipcRenderer.invoke('native:start', displayId, crop, windowSourceId),
   nativeStop: () => ipcRenderer.invoke('native:stop'),
   nativeDiscard: () => ipcRenderer.invoke('native:discard'),
   nativeSave: (audio: ArrayBuffer | null, audioOffset: number, meta: unknown, webcam: ArrayBuffer | null) =>
