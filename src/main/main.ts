@@ -84,6 +84,7 @@ function createMainWindow() {
     height: 860,
     minWidth: 1024,
     minHeight: 680,
+    icon: path.join(__dirname, '../../build/icon.ico'),
     backgroundColor: ZINC_950,
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: ZINC_950, symbolColor: '#a1a1aa', height: 40 },
@@ -838,7 +839,7 @@ function registerIpc() {
 // ---------- lifecycle ----------
 
 function createTray() {
-  tray = new Tray(path.join(__dirname, '../../build/icon.png'));
+  tray = new Tray(path.join(__dirname, '../../build/icon.ico'));
   tray.setToolTip('Zinc Studio');
   tray.setContextMenu(
     Menu.buildFromTemplate([
