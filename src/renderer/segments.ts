@@ -1,19 +1,42 @@
+import { DEFAULT_LOOK } from './look';
 import type { Edits, Segment } from './types';
 
 /** Shortest piece a cut or trim may leave behind. */
 export const MIN_SEGMENT = 0.25;
 
+const speedOf = (s: Segment) => s.speed ?? 1;
+/** How long a segment lasts in the edited video. */
+export const segLength = (s: Segment) => (s.end - s.start) / speedOf(s);
+
+type OldEdits = Partial<Edits> & { trim?: [number, number]; clickRipple?: boolean };
+
 /** Bring edits saved by older versions up to date. */
-export function migrateEdits(e: Edits & { trim?: [number, number] }, duration: number): Edits {
-  const { trim, ...rest } = e;
+export function migrateEdits(e: OldEdits, duration: number): Edits {
+  const { trim, clickRipple, ...rest } = e;
   const [start, end] = trim ?? [0, duration];
   return {
+    ...DEFAULT_LOOK,
+    ...(clickRipple === false ? { clickEffect: 'none' as const } : {}),
     ...rest,
-    cursorMotion: rest.cursorMotion ?? 'smooth',
-    cursorSize: rest.cursorSize ?? 1,
+    camera: { ...DEFAULT_LOOK.camera, ...rest.camera },
+    zooms: rest.zooms ?? [],
+    masks: rest.masks ?? [],
+    music: rest.music ?? null,
     // A single `trim` range used to be stored instead of segments.
     segments: e.segments?.length ? e.segments : [{ id: crypto.randomUUID(), start, end }],
   };
+}
+
+/** The kept pieces of a recording that was paused along the way. */
+export function segmentsAround(pauses: [number, number][] | undefined, duration: number): Segment[] {
+  const out: Segment[] = [];
+  let at = 0;
+  for (const [a, b] of [...(pauses ?? [])].sort((x, y) => x[0] - y[0])) {
+    if (a - at >= MIN_SEGMENT) out.push({ id: crypto.randomUUID(), start: at, end: a });
+    at = Math.max(at, b);
+  }
+  if (duration - at >= MIN_SEGMENT || !out.length) out.push({ id: crypto.randomUUID(), start: Math.min(at, duration - MIN_SEGMENT), end: duration });
+  return out;
 }
 
 export function segmentAt(segs: Segment[], t: number): Segment | null {
@@ -26,15 +49,15 @@ export function segmentFrom(segs: Segment[], t: number): Segment | null {
 }
 
 export function keptLength(segs: Segment[]): number {
-  return segs.reduce((n, s) => n + (s.end - s.start), 0);
+  return segs.reduce((n, s) => n + segLength(s), 0);
 }
 
-/** Source time → time in the edited output (cuts removed). */
+/** Source time → time in the edited output (cuts removed, speed applied). */
 export function editedTime(segs: Segment[], t: number): number {
   let out = 0;
   for (const s of segs) {
     if (t <= s.start) break;
-    out += Math.min(t, s.end) - s.start;
+    out += (Math.min(t, s.end) - s.start) / speedOf(s);
   }
   return out;
 }
@@ -46,8 +69,8 @@ export function editedTime(segs: Segment[], t: number): number {
 export function sourceTime(segs: Segment[], e: number, preferEnd = false): number {
   let acc = 0;
   for (const s of segs) {
-    const len = s.end - s.start;
-    if (e < acc + len || (preferEnd && e <= acc + len)) return s.start + Math.max(0, e - acc);
+    const len = segLength(s);
+    if (e < acc + len || (preferEnd && e <= acc + len)) return s.start + Math.max(0, e - acc) * speedOf(s);
     acc += len;
   }
   const last = segs[segs.length - 1];
@@ -62,8 +85,18 @@ export function splitAt(segs: Segment[], t: number): Segment[] | null {
     o.id === s.id
       ? [
           { ...o, end: t },
-          { id: crypto.randomUUID(), start: t, end: o.end },
+          { ...o, id: crypto.randomUUID(), start: t },
         ]
       : [o],
   );
+}
+
+/** Join a segment with its neighbour, bringing back whatever was cut between them. */
+export function mergeWith(segs: Segment[], id: string, dir: -1 | 1): Segment[] | null {
+  const i = segs.findIndex((s) => s.id === id);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= segs.length) return null;
+  const [a, b] = dir === 1 ? [segs[i], segs[j]] : [segs[j], segs[i]];
+  const merged = { ...a, end: b.end };
+  return segs.flatMap((s, k) => (k === Math.min(i, j) ? [merged] : k === Math.max(i, j) ? [] : [s]));
 }

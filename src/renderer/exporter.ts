@@ -1,46 +1,68 @@
+import type { DragPatch } from './dragfix';
 import type { CameraFrame } from './motion';
-import { drawFrame, outputSize } from './render';
-import { keptLength } from './segments';
-import type { ClickSample, Crop, CursorSample, Edits } from './types';
+import { aspectRatio, drawFrame, outputSize, type FrameInput } from './render';
+import { editedTime, keptLength } from './segments';
+import { clicksBetween, playClick } from './sounds';
+import type { ClickSample, Crop, CursorSample, Edits, EncodeOptions, ExportFormat, KeySample } from './types';
 
-export type ExportOptions = { format: 'mp4' | 'gif'; height: number; fps: number };
+export type ExportOptions = { format: ExportFormat; height: number; fps: number; quality: EncodeOptions['quality']; gifLoop: boolean };
+
+export const DEFAULT_EXPORT: ExportOptions = { format: 'mp4', height: 1080, fps: 60, quality: 'studio', gifLoop: true };
 
 type Args = {
+  projectId: string;
   videoUrl: string;
+  webcamUrl: string | null;
+  webcamOffset: number;
   out: string;
   opts: ExportOptions;
   edits: Edits;
   camera: CameraFrame[];
   clicks: ClickSample[];
+  keys: KeySample[];
   image: HTMLImageElement | null;
   crop: Crop | null;
   pointer: CursorSample[] | null;
+  rawPointer: CursorSample[] | null;
+  dragPatches: DragPatch[] | null;
+  trackedCursor: CursorSample[];
+  sourceAspect: number;
   onProgress: (stage: string, progress: number) => void;
+  signal: { cancelled: boolean };
 };
+
+async function mediaElement(url: string, muted: boolean) {
+  const v = document.createElement('video');
+  v.src = url;
+  v.muted = muted;
+  v.playsInline = true;
+  v.className = 'hidden-video';
+  document.body.appendChild(v);
+  await new Promise((r) => (v.onloadeddata = r));
+  return v;
+}
 
 /**
  * Render the composition in real time onto an offscreen canvas, record it (plus the
- * original audio) with MediaRecorder, then hand the result to ffmpeg for MP4/GIF.
+ * original audio) with MediaRecorder, then hand the result to ffmpeg for the final file.
  */
-export async function exportVideo({ videoUrl, out, opts, edits, camera, clicks, image, crop, pointer, onProgress }: Args): Promise<string> {
-  const { W, H } = outputSize(edits.aspect, opts.height);
+export async function exportVideo(a: Args): Promise<string | null> {
+  const { opts, edits } = a;
+  const { W, H } = outputSize(aspectRatio(edits, a.sourceAspect), opts.height);
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d', { alpha: false })!;
 
-  const video = document.createElement('video');
-  video.src = videoUrl;
-  video.muted = false;
-  video.playsInline = true;
-  video.className = 'hidden-video';
-  document.body.appendChild(video);
-  await new Promise((r) => (video.onloadeddata = r));
+  const video = await mediaElement(a.videoUrl, false);
+  const webcam = a.webcamUrl ? await mediaElement(a.webcamUrl, true) : null;
 
-  // Route audio into the recording only (not the speakers).
+  // Route audio into the recording only (not the speakers); a gain node carries the
+  // per-segment volume, and click sounds are mixed in on the same destination.
   const audioCtx = new AudioContext();
   const dest = audioCtx.createMediaStreamDestination();
-  audioCtx.createMediaElementSource(video).connect(dest);
+  const gain = audioCtx.createGain();
+  audioCtx.createMediaElementSource(video).connect(gain).connect(dest);
 
   const stream = canvas.captureStream(opts.fps);
   dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
@@ -51,51 +73,102 @@ export async function exportVideo({ videoUrl, out, opts, edits, camera, clicks, 
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
 
   const length = keptLength(edits.segments);
+  const frame: Omit<FrameInput, 't'> = {
+    ctx, W, H, video, edits, camera: a.camera, clicks: a.clicks, keys: a.keys, image: a.image, crop: a.crop,
+    pointer: a.pointer, rawPointer: a.rawPointer, dragPatches: a.dragPatches, trackedCursor: a.trackedCursor, webcam: webcam ? { video: webcam, offset: a.webcamOffset } : null,
+  };
   // Each frame is drawn with its own media time so the camera lines up with the picture.
-  const render = (t: number) => drawFrame({ ctx, W, H, video, t, edits, camera, clicks, image, crop, pointer });
+  const render = (t: number) => {
+    if (webcam) {
+      const want = t - a.webcamOffset;
+      if (want >= 0) {
+        if (webcam.paused && !video.paused) webcam.play();
+        if (Math.abs(webcam.currentTime - want) > 0.15) webcam.currentTime = want;
+      }
+    }
+    drawFrame({ ...frame, t });
+  };
+
+  const cleanup = () => {
+    audioCtx.close();
+    video.remove();
+    webcam?.remove();
+  };
 
   // Play the kept segments one after another; the recorder is paused across each jump.
-  let done = 0;
-  for (const [i, seg] of edits.segments.entries()) {
-    video.currentTime = seg.start;
-    await new Promise((r) => (video.onseeked = r));
-    render(seg.start);
+  try {
+    for (const [i, seg] of edits.segments.entries()) {
+      video.currentTime = seg.start;
+      video.playbackRate = seg.speed ?? 1;
+      gain.gain.value = seg.volume ?? 1;
+      await new Promise((r) => (video.onseeked = r));
+      if (webcam) {
+        webcam.currentTime = Math.max(0, seg.start - a.webcamOffset);
+        webcam.playbackRate = seg.speed ?? 1;
+      }
+      render(seg.start);
 
-    const finished = new Promise<void>((resolve) => {
-      const onFrame = (_now: number, meta: VideoFrameCallbackMetadata) => {
-        if (meta.mediaTime >= seg.end) {
-          video.pause();
-          resolve();
-          return;
-        }
-        render(meta.mediaTime);
-        onProgress('Renderizando', Math.min(1, (done + meta.mediaTime - seg.start) / length) * 0.8);
+      let last = seg.start;
+      const finished = new Promise<void>((resolve) => {
+        const onFrame = (_now: number, meta: VideoFrameCallbackMetadata) => {
+          if (a.signal.cancelled || meta.mediaTime >= seg.end) {
+            video.pause();
+            resolve();
+            return;
+          }
+          if (edits.clickSound) clicksBetween(a.clicks, last, meta.mediaTime).forEach(() => playClick(audioCtx, dest, edits.clickVolume));
+          last = meta.mediaTime;
+          render(meta.mediaTime);
+          a.onProgress('Renderizando', Math.min(1, editedTime(edits.segments, meta.mediaTime) / length) * 0.8);
+          video.requestVideoFrameCallback(onFrame);
+        };
         video.requestVideoFrameCallback(onFrame);
-      };
-      video.requestVideoFrameCallback(onFrame);
-      video.onended = () => resolve();
-    });
+        video.onended = () => resolve();
+      });
 
-    if (i === 0) rec.start(1000);
-    else rec.resume();
-    await video.play();
-    await finished;
-    rec.pause();
-    done += seg.end - seg.start;
+      if (i === 0) rec.start(1000);
+      else rec.resume();
+      await video.play();
+      await finished;
+      webcam?.pause();
+      rec.pause();
+      if (a.signal.cancelled) break;
+    }
+
+    const stopped = new Promise((r) => (rec.onstop = r));
+    rec.stop();
+    await stopped;
+  } finally {
+    cleanup();
   }
+  if (a.signal.cancelled) return null;
 
-  const stopped = new Promise((r) => (rec.onstop = r));
-  rec.stop();
-  await stopped;
-  audioCtx.close();
-  video.remove();
-
-  onProgress('Codificando', 0.8);
-  const off = window.zinc.onExportProgress((p) => onProgress('Codificando', 0.8 + p * 0.2));
+  a.onProgress('Codificando', 0.8);
+  const off = window.zinc.onExportProgress((p) => a.onProgress('Codificando', 0.8 + p * 0.2));
   try {
     const webm = await new Blob(chunks, { type: 'video/webm' }).arrayBuffer();
-    return await window.zinc.encodeExport(webm, out, { fps: opts.fps, duration: length });
+    return await window.zinc.encodeExport(webm, a.out, a.projectId, {
+      format: opts.format,
+      fps: opts.fps,
+      duration: length,
+      quality: opts.quality,
+      gifLoop: opts.gifLoop,
+      volume: edits.volume,
+      noiseReduction: edits.noiseReduction,
+      normalizeAudio: edits.normalizeAudio,
+      music: edits.music ? { file: edits.music.file, volume: edits.music.volume, fade: edits.music.fade } : null,
+    });
   } finally {
     off();
   }
+}
+
+/** The current frame alone, at export resolution, as a PNG data URL. */
+export function renderStill(frame: Omit<FrameInput, 'ctx' | 'W' | 'H'>, height: number, sourceAspect: number): string {
+  const { W, H } = outputSize(aspectRatio(frame.edits, sourceAspect), height);
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  drawFrame({ ...frame, ctx: canvas.getContext('2d')!, W, H });
+  return canvas.toDataURL('image/png');
 }

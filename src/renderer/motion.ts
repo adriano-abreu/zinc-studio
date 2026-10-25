@@ -50,13 +50,13 @@ function step(sp: Spring, x: number, v: number, target: number, dt: number): [nu
   return [x + v * dt, v];
 }
 
-/** Cursor position at time t, linearly interpolated between samples. */
-export function cursorAt(cursor: CursorSample[], t: number): { x: number; y: number } {
-  if (!cursor.length) return { x: 0.5, y: 0.5 };
+/** Cursor position (and opacity) at time t, linearly interpolated between samples. */
+export function cursorAt(cursor: CursorSample[], t: number): { x: number; y: number; a: number } {
+  if (!cursor.length) return { x: 0.5, y: 0.5, a: 1 };
   let lo = 0;
   let hi = cursor.length - 1;
-  if (t <= cursor[0].t) return cursor[0];
-  if (t >= cursor[hi].t) return cursor[hi];
+  if (t <= cursor[0].t) return { ...cursor[0], a: cursor[0].a ?? 1 };
+  if (t >= cursor[hi].t) return { ...cursor[hi], a: cursor[hi].a ?? 1 };
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1;
     if (cursor[mid].t <= t) lo = mid;
@@ -65,7 +65,68 @@ export function cursorAt(cursor: CursorSample[], t: number): { x: number; y: num
   const a = cursor[lo];
   const b = cursor[hi];
   const k = (t - a.t) / Math.max(1e-6, b.t - a.t);
-  return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+  const aa = a.a ?? 1;
+  return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, a: aa + ((b.a ?? 1) - aa) * k };
+}
+
+const SHAKE = 0.0025; // normalized; ~5 px on a 1080p screen
+const IDLE_FADE = 0.35;
+const LOOP_LEN = 1.2;
+
+/** Hold the cursor still through movements smaller than a few pixels (hand tremor). */
+export function removeShakes(raw: CursorSample[], clicks: ClickSample[]): CursorSample[] {
+  if (raw.length < 2) return raw;
+  const clickTimes = clicks.map((c) => c.t);
+  const out: CursorSample[] = [];
+  let hold = raw[0];
+  for (const p of raw) {
+    // Never move a click off its target: let the path through right around clicks.
+    const nearClick = clickTimes.some((t) => Math.abs(t - p.t) < 0.08);
+    if (nearClick || Math.hypot(p.x - hold.x, p.y - hold.y) > SHAKE) hold = p;
+    out.push({ t: p.t, x: hold.x, y: hold.y });
+  }
+  return out;
+}
+
+/**
+ * Finishing touches on the drawn cursor path: fade it out while it sits still, and glide
+ * it back to where it started at the end so the video loops seamlessly.
+ */
+export function finishCursor(
+  path: CursorSample[],
+  raw: CursorSample[],
+  opts: { hideIdle: boolean; idleDelay: number; loop: boolean; duration: number },
+): CursorSample[] {
+  if (!path.length) return path;
+  let out = path;
+  if (opts.hideIdle && raw.length > 1) {
+    // Time of the last real movement at or before each sample.
+    const moves: number[] = [raw[0].t];
+    for (let i = 1; i < raw.length; i++) {
+      if (Math.hypot(raw[i].x - raw[i - 1].x, raw[i].y - raw[i - 1].y) > SHAKE * 0.5) moves.push(raw[i].t);
+    }
+    let m = 0;
+    out = out.map((p) => {
+      while (m + 1 < moves.length && moves[m + 1] <= p.t) m++;
+      const next = moves[m + 1] ?? Infinity;
+      const idle = p.t - moves[m] - opts.idleDelay;
+      // Fade out after the delay, and back in a moment before the next movement.
+      const fade = Math.min(1, Math.max(0, idle / IDLE_FADE));
+      const back = Math.min(1, Math.max(0, (next - p.t) / IDLE_FADE));
+      return { ...p, a: 1 - Math.min(fade, back) };
+    });
+  }
+  if (opts.loop) {
+    const first = out[0];
+    const from = opts.duration - LOOP_LEN;
+    out = out.map((p) => {
+      if (p.t < from) return p;
+      const k = Math.min(1, (p.t - from) / LOOP_LEN);
+      const e = k * k * (3 - 2 * k);
+      return { ...p, x: p.x + (first.x - p.x) * e, y: p.y + (first.y - p.y) * e, a: Math.max(p.a ?? 1, e) };
+    });
+  }
+  return out;
 }
 
 /**
@@ -123,8 +184,9 @@ export function autoZooms(clicks: ClickSample[], duration: number, scale = DEFAU
   return zooms;
 }
 
-function zoomAt(zooms: Zoom[], t: number): Zoom | null {
-  for (const z of zooms) if (t >= z.start && t < z.end) return z;
+/** The active zoom at t. Loupe zooms never move the camera, so they are skipped by default. */
+export function zoomAt(zooms: Zoom[], t: number, kind: 'camera' | 'loupe' = 'camera'): Zoom | null {
+  for (const z of zooms) if (!z.disabled && (z.kind ?? 'camera') === kind && t >= z.start && t < z.end) return z;
   return null;
 }
 
@@ -162,7 +224,10 @@ export function simulateCamera(
     const t = i * SIM_DT;
     const z = zoomAt(edits.zooms, t);
 
+    let snap = false;
     if (z !== activeZoom) {
+      // Instant zooms cut straight in and out instead of animating.
+      snap = !!(z?.instant || activeZoom?.instant);
       activeZoom = z;
       if (z) {
         // Entering a zoom: aim at where the action is.
@@ -201,9 +266,13 @@ export function simulateCamera(
       if (Math.abs(c.y - ty) > limit) ty = c.y - Math.sign(c.y - ty) * limit;
     }
 
-    [s, vs] = step(sp, s, vs, targetScale, SIM_DT);
-    [x, vx] = step(sp, x, vx, tx, SIM_DT);
-    [y, vy] = step(sp, y, vy, ty, SIM_DT);
+    if (snap) {
+      [s, x, y, vs, vx, vy] = [targetScale, tx, ty, 0, 0, 0];
+    } else {
+      [s, vs] = step(sp, s, vs, targetScale, SIM_DT);
+      [x, vx] = step(sp, x, vx, tx, SIM_DT);
+      [y, vy] = step(sp, y, vy, ty, SIM_DT);
+    }
 
     if (i % every === 0) frames.push({ s, x, y });
   }

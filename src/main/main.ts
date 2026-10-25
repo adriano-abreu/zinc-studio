@@ -1,10 +1,12 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   desktopCapturer,
   dialog,
   ipcMain,
   Menu,
+  nativeImage,
   screen,
   session,
   shell,
@@ -13,7 +15,9 @@ import {
 } from 'electron';
 import { spawn } from 'node:child_process';
 import { startNativeCapture, warmUpCapture, type NativeCapture } from './capture';
+import { hideCursorWhileMoving, initCursorHiding, releaseCursor, stopCursorHiding } from './hidecursor';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -31,25 +35,40 @@ let quitting = false;
 const projectsDir = () => path.join(app.getPath('userData'), 'projects');
 const projectDir = (id: string) => path.join(projectsDir(), id);
 
+/** The bundled ffmpeg (scripts/fetch-ffmpeg.mjs), which has Windows Graphics Capture;
+ *  in development ffmpeg-static is the fallback when it was not fetched yet. */
 function ffmpegPath(): string {
-  // ffmpeg-static is unpacked from the asar in the installed build.
-  const p: string = require('ffmpeg-static');
-  return p.replace('app.asar', 'app.asar.unpacked');
+  if (app.isPackaged) return path.join(process.resourcesPath, 'ffmpeg.exe');
+  const vendored = path.join(app.getAppPath(), 'vendor', 'ffmpeg.exe');
+  if (existsSync(vendored)) return vendored;
+  return require('ffmpeg-static') as string;
 }
 
-function runFfmpeg(args: string[], onProgress?: (seconds: number) => void): Promise<void> {
+function runFfmpeg(args: string[], onProgress?: (seconds: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const proc = spawn(ffmpegPath(), ['-hide_banner', '-y', ...args], { windowsHide: true });
     let log = '';
     proc.stderr.on('data', (d: Buffer) => {
       const s = d.toString();
-      log = (log + s).slice(-4000);
+      log = (log + s).slice(-8000);
       const m = s.match(/time=(\d+):(\d+):(\d+\.\d+)/);
       if (m && onProgress) onProgress(+m[1] * 3600 + +m[2] * 60 + +m[3]);
     });
     proc.on('error', reject);
-    proc.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg saiu com código ${code}\n${log}`))));
+    proc.on('close', (code) => (code === 0 ? resolve(log) : reject(new Error(`ffmpeg saiu com código ${code}\n${log}`))));
   });
+}
+
+/** Duration and size of a media file, read from ffmpeg's banner. */
+async function probe(file: string) {
+  const log = await runFfmpeg(['-i', file, '-f', 'null', '-t', '0', '-']).catch((e: Error) => e.message);
+  const d = log.match(/Duration: (\d+):(\d+):(\d+\.\d+)/);
+  const s = log.match(/Video: [^\n]*?(\d{2,5})x(\d{2,5})/);
+  return {
+    duration: d ? +d[1] * 3600 + +d[2] * 60 + +d[3] : 0,
+    width: s ? +s[1] : 1920,
+    height: s ? +s[2] : 1080,
+  };
 }
 
 // ---------- windows ----------
@@ -121,12 +140,12 @@ function devSnapshot(win: BrowserWindow, out: string) {
 }
 
 /** Frameless, transparent, always-on-top window that never shows up in recordings. */
-function floatingWindow(bounds: Electron.Rectangle, hash: string, opts: { focusable?: boolean } = {}) {
+function floatingWindow(bounds: Electron.Rectangle, hash: string, opts: { focusable?: boolean; resizable?: boolean } = {}) {
   const win = new BrowserWindow({
     ...bounds,
     frame: false,
     transparent: true,
-    resizable: false,
+    resizable: opts.resizable ?? false,
     movable: true,
     alwaysOnTop: true,
     skipTaskbar: true,
@@ -143,8 +162,35 @@ function floatingWindow(bounds: Electron.Rectangle, hash: string, opts: { focusa
   return win;
 }
 
+// ---------- speaker notes and the recorded-area highlight (both left out of the video) ----------
+
+let notesWindow: BrowserWindow | null = null;
+let dimWindow: BrowserWindow | null = null;
+
+function toggleNotes() {
+  if (notesWindow) {
+    notesWindow.close();
+    return;
+  }
+  const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  notesWindow = floatingWindow(
+    { width: 380, height: 300, x: d.workArea.x + d.workArea.width - 400, y: d.workArea.y + 20 },
+    'notes',
+    { resizable: true },
+  );
+  notesWindow.on('closed', () => (notesWindow = null));
+}
+
+/** Darken everything around the area being recorded, so it is clear what is in the shot. */
+function showDim(display: Display, crop: Crop) {
+  dimWindow?.close();
+  dimWindow = floatingWindow(display.bounds, `dim:${crop.x}:${crop.y}:${crop.w}:${crop.h}`, { focusable: false });
+  dimWindow.setIgnoreMouseEvents(true);
+  dimWindow.on('closed', () => (dimWindow = null));
+}
+
 function showBar(display: Display) {
-  const width = 260;
+  const width = 400;
   const height = 56;
   barWindow = floatingWindow(
     {
@@ -163,7 +209,7 @@ function showBar(display: Display) {
 let toolbarWindow: BrowserWindow | null = null;
 let overlayWindows: BrowserWindow[] = [];
 
-const TOOLBAR_WIDTH = 760;
+const TOOLBAR_WIDTH = 920;
 const TOOLBAR_HEIGHT = 84;
 
 function openToolbar() {
@@ -236,11 +282,18 @@ type RecordRequest = {
   displayId?: string;
   crop?: { x: number; y: number; w: number; h: number };
   micId: string;
+  cameraId: string;
   systemAudio: boolean;
   countdown: number;
+  highlightArea: boolean;
 };
 
+/** Kept so "restart" can run the same recording again. */
+let lastRequest: RecordRequest | null = null;
+let restartPending = false;
+
 async function beginRecording(req: RecordRequest) {
+  lastRequest = req;
   const displays = screen.getAllDisplays();
   let display = displays.find((d) => String(d.id) === req.displayId) ?? screen.getPrimaryDisplay();
   let sourceId = req.sourceId;
@@ -252,6 +305,7 @@ async function beginRecording(req: RecordRequest) {
   }
   closeOverlays();
   toolbarWindow?.hide();
+  if (req.kind === 'area' && req.crop && req.highlightArea) showDim(display, req.crop);
   await showCountdown(display, req.countdown);
   mainWindow?.webContents.send('record:start', {
     kind: req.kind,
@@ -259,6 +313,7 @@ async function beginRecording(req: RecordRequest) {
     displayId: String(display.id),
     crop: req.crop ?? null,
     micId: req.micId,
+    cameraId: req.cameraId ?? '',
     systemAudio: req.systemAudio,
     size: { width: display.bounds.width * display.scaleFactor, height: display.bounds.height * display.scaleFactor },
   });
@@ -267,7 +322,8 @@ async function beginRecording(req: RecordRequest) {
 // ---------- mouse tracking ----------
 
 type CursorSample = { t: number; x: number; y: number };
-type ClickSample = { t: number; x: number; y: number; button: number };
+type ClickSample = { t: number; x: number; y: number; button: number; up?: number };
+type KeySample = { t: number; label: string; modifier: boolean };
 
 const tracking = {
   active: false,
@@ -275,8 +331,31 @@ const tracking = {
   display: null as Display | null,
   cursor: [] as CursorSample[],
   clicks: [] as ClickSample[],
+  keys: [] as KeySample[],
+  pauses: [] as [number, number][],
+  pausedAt: null as number | null,
   timer: null as NodeJS.Timeout | null,
 };
+
+const elapsed = () => (Date.now() - tracking.startedAt) / 1000;
+
+const KEY_LABELS: Record<string, string> = {
+  ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Escape: 'Esc', Backspace: '⌫', Enter: 'Enter',
+  Space: 'Espaço', Delete: 'Del', PageUp: 'PgUp', PageDown: 'PgDn', Semicolon: ';', Equal: '=', Comma: ',',
+  Minus: '-', Period: '.', Slash: '/', Backquote: '`', BracketLeft: '[', Backslash: '\\', BracketRight: ']', Quote: "'",
+};
+const MODIFIER_KEYS = /^(Ctrl|Alt|Shift|Meta)(Right)?$/;
+let keyNames: Map<number, string> | null = null;
+
+/** "Ctrl + Shift + P" for a uiohook key event; null for a lone modifier. */
+function keyLabel(e: { keycode: number; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean }) {
+  keyNames ??= new Map(Object.entries(require('uiohook-napi').UiohookKey as Record<string, number>).map(([k, v]) => [v, k]));
+  const name = keyNames.get(e.keycode);
+  if (!name || MODIFIER_KEYS.test(name)) return null;
+  const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Win'].filter(Boolean) as string[];
+  const key = KEY_LABELS[name] ?? name.replace(/^Numpad/, 'Num ');
+  return { label: [...mods, key].join(' + '), modifier: e.ctrlKey || e.altKey || e.metaKey };
+}
 
 let uiohook: any = null;
 function getHook() {
@@ -288,7 +367,20 @@ function getHook() {
       // uiohook reports physical pixels; convert to DIP before normalising.
       const dip = screen.screenToDipPoint({ x: e.x, y: e.y });
       const n = normalise(dip, tracking.display);
-      tracking.clicks.push({ t: (Date.now() - tracking.startedAt) / 1000, ...n, button: e.button });
+      tracking.clicks.push({ t: elapsed(), ...n, button: e.button });
+    });
+    // The release closes a press into a drag interval (the editor uses it to clean up
+    // the system cursor Windows sometimes leaves in the image while moving a window).
+    uiohook.on('mouseup', (e: { button: number }) => {
+      if (!tracking.active) return;
+      const press = tracking.clicks.findLast((c) => c.button === e.button && c.up === undefined);
+      if (press) press.up = elapsed();
+      if (e.button === 1) releaseCursor(); // in case a move never reports its end
+    });
+    uiohook.on('keydown', (e: Parameters<typeof keyLabel>[0]) => {
+      if (!tracking.active) return;
+      const k = keyLabel(e);
+      if (k) tracking.keys.push({ t: elapsed(), ...k });
     });
     uiohook.start();
   } catch (err) {
@@ -307,7 +399,7 @@ function normalise(p: { x: number; y: number }, d: Display) {
 
 function startTracking(displayId: string, startedAt: number) {
   const display = screen.getAllDisplays().find((d) => String(d.id) === displayId) ?? screen.getPrimaryDisplay();
-  Object.assign(tracking, { active: true, startedAt, display, cursor: [], clicks: [] });
+  Object.assign(tracking, { active: true, startedAt, display, cursor: [], clicks: [], keys: [], pauses: [], pausedAt: null });
   getHook();
   tracking.timer = setInterval(() => {
     const p = screen.getCursorScreenPoint();
@@ -317,12 +409,17 @@ function startTracking(displayId: string, startedAt: number) {
 
 function stopTracking() {
   tracking.active = false;
+  stopCursorHiding();
   if (tracking.timer) clearInterval(tracking.timer);
   tracking.timer = null;
+  if (tracking.pausedAt !== null) tracking.pauses.push([tracking.pausedAt, elapsed()]);
+  tracking.pausedAt = null;
   const d = tracking.display ?? screen.getPrimaryDisplay();
   return {
     cursor: tracking.cursor,
     clicks: tracking.clicks,
+    keys: tracking.keys,
+    pauses: tracking.pauses,
     display: { width: d.bounds.width, height: d.bounds.height, scaleFactor: d.scaleFactor },
   };
 }
@@ -332,7 +429,16 @@ function stopTracking() {
 type Crop = { x: number; y: number; w: number; h: number };
 
 let pendingCapture: { sourceId: string; systemAudio: boolean } | null = null;
-let nativeCapture: { capture: NativeCapture; id: string; dir: string } | null = null;
+let nativeCapture: { capture: NativeCapture; id: string; dir: string; dragsClean: boolean } | null = null;
+
+/** The webcam track is recorded by MediaRecorder; a stream copy makes it seekable. */
+async function saveWebcam(dir: string, webcam: ArrayBuffer | null) {
+  if (!webcam) return;
+  const raw = path.join(dir, 'webcam-raw.webm');
+  await fs.writeFile(raw, Buffer.from(webcam));
+  await runFfmpeg(['-i', raw, '-c', 'copy', path.join(dir, 'webcam.webm')]);
+  await fs.rm(raw);
+}
 
 /** Thumbnail + project.json for a freshly recorded video. */
 async function finishProject(id: string, videoFile: string, meta: Record<string, unknown>) {
@@ -432,15 +538,39 @@ function registerIpc() {
   // Bar asks to stop; main window owns the MediaRecorder.
   ipcMain.on('recording:request-stop', () => mainWindow?.webContents.send('recording:stop'));
   ipcMain.on('recording:request-cancel', () => mainWindow?.webContents.send('recording:cancel'));
+  // Restart = discard what was recorded so far and run the same recording again.
+  ipcMain.on('recording:request-restart', () => {
+    restartPending = true;
+    mainWindow?.webContents.send('recording:cancel');
+  });
+  // Paused stretches keep recording; they are logged and start out cut in the editor.
+  ipcMain.on('recording:pause', (_e, paused: boolean) => {
+    if (!tracking.active) return;
+    if (paused && tracking.pausedAt === null) tracking.pausedAt = elapsed();
+    else if (!paused && tracking.pausedAt !== null) {
+      tracking.pauses.push([tracking.pausedAt, elapsed()]);
+      tracking.pausedAt = null;
+    }
+  });
 
   ipcMain.handle('recording:finished', () => {
     const data = stopTracking();
     barWindow?.close();
-    closeToolbar(true);
+    dimWindow?.close();
+    if (restartPending && lastRequest) {
+      restartPending = false;
+      const req = lastRequest;
+      setTimeout(() => beginRecording({ ...req, countdown: Math.max(req.countdown, 3) }), 300);
+    } else {
+      restartPending = false;
+      closeToolbar(true);
+    }
     return data;
   });
 
-  ipcMain.handle('project:save', async (_e, webm: ArrayBuffer, meta: Record<string, unknown>) => {
+  ipcMain.handle('notes:toggle', () => toggleNotes());
+
+  ipcMain.handle('project:save', async (_e, webm: ArrayBuffer, meta: Record<string, unknown>, webcam: ArrayBuffer | null) => {
     const id = randomUUID();
     const dir = projectDir(id);
     await fs.mkdir(dir, { recursive: true });
@@ -449,12 +579,51 @@ function registerIpc() {
     // MediaRecorder output has no duration/cues; a stream copy fixes seeking.
     await runFfmpeg(['-i', raw, '-c', 'copy', path.join(dir, 'video.webm')]);
     await fs.rm(raw);
+    await saveWebcam(dir, webcam);
     return finishProject(id, 'video.webm', meta);
+  });
+
+  ipcMain.handle('project:import', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)!;
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Criar projeto a partir de vídeo',
+      properties: ['openFile'],
+      filters: [{ name: 'Vídeos', extensions: ['mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v'] }],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const src = res.filePaths[0];
+    const id = randomUUID();
+    const dir = projectDir(id);
+    await fs.mkdir(dir, { recursive: true });
+    const ext = path.extname(src).toLowerCase();
+    let file = ext === '.webm' ? 'video.webm' : 'video.mp4';
+    try {
+      if (ext === '.mp4' || ext === '.webm' || ext === '.m4v') await fs.copyFile(src, path.join(dir, file));
+      else {
+        // Other containers may hold codecs Chromium cannot play; normalize to H.264.
+        file = 'video.mp4';
+        await runFfmpeg(['-i', src, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', path.join(dir, file)]);
+      }
+      const info = await probe(path.join(dir, file));
+      return await finishProject(id, file, {
+        name: path.basename(src, ext),
+        duration: info.duration,
+        tracked: false,
+        cursor: [],
+        clicks: [],
+        crop: null,
+        display: { width: info.width, height: info.height, scaleFactor: 1 },
+      });
+    } catch (err) {
+      await fs.rm(dir, { recursive: true, force: true });
+      throw err;
+    }
   });
 
   // ---- native capture (screen/area without the system cursor) ----
   ipcMain.handle('native:start', async (_e, displayId: string, crop: Crop | null) => {
-    const display = screen.getAllDisplays().find((d) => String(d.id) === displayId) ?? screen.getPrimaryDisplay();
+    const displays = screen.getAllDisplays();
+    const display = displays.find((d) => String(d.id) === displayId) ?? screen.getPrimaryDisplay();
     const id = randomUUID();
     const dir = projectDir(id);
     await fs.mkdir(dir, { recursive: true });
@@ -462,12 +631,13 @@ function registerIpc() {
       const capture = await startNativeCapture({
         ffmpeg: ffmpegPath(),
         display,
+        order: displays.findIndex((d) => d.id === display.id),
         primary: display.id === screen.getPrimaryDisplay().id,
         crop,
         out: path.join(dir, 'screen.mp4'),
       });
-      if (!capture) throw new Error('monitor não encontrado no Desktop Duplication');
-      nativeCapture = { capture, id, dir };
+      if (!capture) throw new Error('monitor não encontrado para a captura nativa');
+      nativeCapture = { capture, id, dir, dragsClean: hideCursorWhileMoving() };
       return { startedAt: capture.startedAt };
     } catch (err) {
       console.error(err);
@@ -477,20 +647,23 @@ function registerIpc() {
   });
 
   ipcMain.handle('native:stop', async () => {
+    stopCursorHiding();
     await nativeCapture?.capture.stop();
   });
 
   ipcMain.handle('native:discard', async () => {
+    stopCursorHiding();
     if (!nativeCapture) return;
     await nativeCapture.capture.stop();
     await fs.rm(nativeCapture.dir, { recursive: true, force: true });
     nativeCapture = null;
   });
 
-  ipcMain.handle('native:save', async (_e, audio: ArrayBuffer | null, audioOffset: number, meta: Record<string, unknown>) => {
+  ipcMain.handle('native:save', async (_e, audio: ArrayBuffer | null, audioOffset: number, meta: Record<string, unknown>, webcam: ArrayBuffer | null) => {
     if (!nativeCapture) throw new Error('nenhuma captura nativa em andamento');
-    const { id, dir } = nativeCapture;
+    const { id, dir, dragsClean } = nativeCapture;
     nativeCapture = null;
+    await saveWebcam(dir, webcam);
     const screenFile = path.join(dir, 'screen.mp4');
     const video = path.join(dir, 'video.mp4');
     if (audio) {
@@ -506,7 +679,7 @@ function registerIpc() {
     } else {
       await fs.rename(screenFile, video);
     }
-    return finishProject(id, 'video.mp4', meta);
+    return finishProject(id, 'video.mp4', { ...meta, dragsClean });
   });
 
   ipcMain.handle('project:list', async () => {
@@ -547,38 +720,117 @@ function registerIpc() {
     await shell.trashItem(projectDir(id));
   });
 
-  ipcMain.handle('export:choose', async (e, suggested: string, format: 'mp4' | 'gif') => {
-    if (isDev && process.env.ZINC_EXPORT_PATH) return `${process.env.ZINC_EXPORT_PATH}.${format}`;
+  ipcMain.handle('project:duplicate', async (_e, id: string) => {
+    const copy = randomUUID();
+    await fs.cp(projectDir(id), projectDir(copy), { recursive: true });
+    const file = path.join(projectDir(copy), 'project.json');
+    const p = JSON.parse(await fs.readFile(file, 'utf8'));
+    await fs.writeFile(file, JSON.stringify({ ...p, id: copy, name: `${p.name} (cópia)`, createdAt: Date.now() }));
+  });
+
+  ipcMain.handle('project:folder', (_e, id: string) => shell.openPath(projectDir(id)));
+
+  // Extra media a project uses (webcam, background music), read back by file name.
+  ipcMain.handle('project:read-file', async (_e, id: string, name: string) => {
+    const buf = await fs.readFile(path.join(projectDir(id), path.basename(name)));
+    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  });
+
+  ipcMain.handle('project:attach', async (e, id: string) => {
+    const win = BrowserWindow.fromWebContents(e.sender)!;
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Escolher música de fundo',
+      properties: ['openFile'],
+      filters: [{ name: 'Áudio', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac'] }],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const src = res.filePaths[0];
+    const file = `music-${randomUUID().slice(0, 8)}${path.extname(src).toLowerCase()}`;
+    await fs.copyFile(src, path.join(projectDir(id), file));
+    return { file, name: path.basename(src) };
+  });
+
+  const EXT = { mp4: 'mp4', hevc: 'mp4', gif: 'gif' } as const;
+  ipcMain.handle('export:choose', async (e, suggested: string, format: keyof typeof EXT) => {
+    const ext = EXT[format];
+    if (isDev && process.env.ZINC_EXPORT_PATH) return `${process.env.ZINC_EXPORT_PATH}.${ext}`;
     const win = BrowserWindow.fromWebContents(e.sender)!;
     const res = await dialog.showSaveDialog(win, {
-      defaultPath: path.join(app.getPath('videos'), `${suggested}.${format}`),
-      filters: [format === 'gif' ? { name: 'GIF', extensions: ['gif'] } : { name: 'MP4', extensions: ['mp4'] }],
+      defaultPath: path.join(app.getPath('videos'), `${suggested}.${ext}`),
+      filters: [ext === 'gif' ? { name: 'GIF', extensions: ['gif'] } : { name: 'MP4', extensions: ['mp4'] }],
     });
     return res.canceled ? null : res.filePath;
   });
 
-  ipcMain.handle('export:encode', async (e, webm: ArrayBuffer, out: string, opts: { fps: number; duration: number }) => {
+  type EncodeOptions = {
+    fps: number;
+    duration: number;
+    quality: 'studio' | 'social' | 'web';
+    gifLoop: boolean;
+    volume: number;
+    noiseReduction: boolean;
+    normalizeAudio: boolean;
+    music: { file: string; volume: number; fade: boolean } | null;
+    format: 'mp4' | 'hevc' | 'gif';
+  };
+
+  ipcMain.handle('export:encode', async (e, webm: ArrayBuffer, out: string, projectId: string, opts: EncodeOptions) => {
     const tmp = path.join(app.getPath('temp'), `zinc-export-${randomUUID()}.webm`);
     await fs.writeFile(tmp, Buffer.from(webm));
     const progress = (s: number) => e.sender.send('export:progress', Math.min(1, s / opts.duration));
     try {
       if (out.endsWith('.gif')) {
+        const gif = { studio: { h: 720, fps: 24 }, social: { h: 540, fps: 20 }, web: { h: 360, fps: 12 } }[opts.quality];
         await runFfmpeg(
-          ['-i', tmp, '-vf', `fps=${Math.min(opts.fps, 20)},scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a`, out],
+          ['-i', tmp, '-vf', `fps=${Math.min(opts.fps, gif.fps)},scale=-2:'min(${gif.h},ih)':flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a`,
+            '-loop', opts.gifLoop ? '0' : '-1', out],
           progress,
         );
-      } else {
-        await runFfmpeg(
-          ['-i', tmp, '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', String(opts.fps),
-            '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out],
-          progress,
-        );
+        return out;
       }
+      // Audio: the recording's own track (volume, noise reduction, leveling) plus optional music.
+      const voice = [`volume=${opts.volume.toFixed(2)}`];
+      if (opts.noiseReduction) voice.push('afftdn=nf=-25', 'highpass=f=80');
+      // loudnorm upsamples to 192 kHz internally; bring it back to 48 kHz.
+      if (opts.normalizeAudio) voice.push('loudnorm=I=-16:TP=-1.5:LRA=11', 'aresample=48000');
+      const inputs = ['-i', tmp];
+      let filter = `[0:a]${voice.join(',')}[voice]`;
+      let audioOut = '[voice]';
+      if (opts.music) {
+        inputs.push('-stream_loop', '-1', '-i', path.join(projectDir(projectId), path.basename(opts.music.file)));
+        const d = opts.duration;
+        const music = [`atrim=0:${d.toFixed(3)}`, `volume=${opts.music.volume.toFixed(2)}`];
+        if (opts.music.fade) music.push('afade=t=in:d=1', `afade=t=out:st=${Math.max(0, d - 2).toFixed(3)}:d=2`);
+        filter += `;[1:a]${music.join(',')}[music];[voice][music]amix=inputs=2:duration=first:normalize=0[mix]`;
+        audioOut = '[mix]';
+      }
+      const crf = { studio: 16, social: 20, web: 26 }[opts.quality];
+      const video = opts.format === 'hevc'
+        ? ['-c:v', 'libx265', '-preset', 'medium', '-crf', String(crf + 4), '-tag:v', 'hvc1']
+        : ['-c:v', 'libx264', '-preset', 'medium', '-crf', String(crf)];
+      await runFfmpeg(
+        [...inputs, '-filter_complex', filter, '-map', '0:v', '-map', audioOut, ...video, '-pix_fmt', 'yuv420p', '-r', String(opts.fps),
+          '-c:a', 'aac', '-b:a', opts.quality === 'web' ? '128k' : '192k', '-movflags', '+faststart', out],
+        progress,
+      );
     } finally {
       await fs.rm(tmp, { force: true });
     }
     return out;
   });
+
+  ipcMain.handle('image:save', async (e, suggested: string, dataUrl: string) => {
+    const win = BrowserWindow.fromWebContents(e.sender)!;
+    const res = await dialog.showSaveDialog(win, {
+      defaultPath: path.join(app.getPath('pictures'), `${suggested}.png`),
+      filters: [{ name: 'PNG', extensions: ['png'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    await fs.writeFile(res.filePath, Buffer.from(dataUrl.split(',')[1], 'base64'));
+    return res.filePath;
+  });
+
+  ipcMain.handle('image:copy', (_e, dataUrl: string) => clipboard.writeImage(nativeImage.createFromDataURL(dataUrl)));
 
   ipcMain.handle('shell:reveal', (_e, p: string) => shell.showItemInFolder(p));
 }
@@ -613,6 +865,7 @@ else {
 
   app.whenReady().then(() => {
     setupDisplayMedia();
+    initCursorHiding(path.join(app.getPath('userData'), 'cursor-hidden'));
     registerIpc();
     createMainWindow();
     createTray();
@@ -626,6 +879,7 @@ app.on('window-all-closed', () => {});
 
 app.on('before-quit', () => {
   quitting = true;
+  stopCursorHiding();
   try {
     uiohook?.stop();
   } catch {

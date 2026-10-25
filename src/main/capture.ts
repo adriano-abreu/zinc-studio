@@ -2,9 +2,13 @@ import type { Display } from 'electron';
 import { spawn, type ChildProcess } from 'node:child_process';
 
 /**
- * Native screen capture through ffmpeg's Desktop Duplication grabber (ddagrab). Unlike
- * Chromium's capturer it can leave the system cursor out of the video, so the editor
- * can draw its own smoothed cursor on top.
+ * Native screen capture through ffmpeg. Unlike Chromium's capturer it leaves the system
+ * cursor out of the video, so the editor can draw its own smoothed cursor on top.
+ *
+ * Windows Graphics Capture (gfxcapture, ffmpeg 8+) is preferred: it keeps the cursor out
+ * even when Windows draws it in software (large or custom pointer schemes, mixed-DPI
+ * monitors). Desktop Duplication (ddagrab) bakes a software cursor into the image, so it
+ * is only the fallback for ffmpeg builds without gfxcapture.
  */
 
 type Crop = { x: number; y: number; w: number; h: number };
@@ -46,6 +50,32 @@ export async function outputFor(ffmpeg: string, display: Display, primary: boole
   return (primary ? list.find((o) => o.idx === 0) : list.find((o) => o.idx !== 0))?.idx ?? list[0].idx;
 }
 
+// gfxcapture numbers monitors in EnumDisplayMonitors order, which is also the order of
+// Electron's display list; sizes confirm the match (or pick the monitor when they differ).
+let monitors: Promise<{ idx: number; w: number; h: number }[]> | null = null;
+
+function listMonitors(ffmpeg: string) {
+  monitors ??= (async () => {
+    const found: { idx: number; w: number; h: number }[] = [];
+    for (let idx = 0; idx < 8; idx++) {
+      const { log } = await run(ffmpeg, ['-v', 'debug', '-f', 'lavfi', '-i', `gfxcapture=monitor_idx=${idx}:max_framerate=5`, '-frames:v', '1', '-f', 'null', '-']);
+      const m = log.match(/Capture setup with res (\d+)x(\d+)/);
+      if (!m) break;
+      found.push({ idx, w: +m[1], h: +m[2] });
+    }
+    return found;
+  })();
+  return monitors;
+}
+
+async function monitorFor(ffmpeg: string, display: Display, order: number): Promise<number | null> {
+  const w = Math.round(display.bounds.width * display.scaleFactor);
+  const h = Math.round(display.bounds.height * display.scaleFactor);
+  const list = (await listMonitors(ffmpeg)).filter((o) => Math.abs(o.w - w) <= 2 && Math.abs(o.h - h) <= 2);
+  if (!list.length) return null;
+  return (list.find((o) => o.idx === order) ?? list[0]).idx;
+}
+
 // Hardware encoders keep the CPU free while recording; libx264 is the fallback.
 let encoder: Promise<string[]> | null = null;
 
@@ -65,9 +95,18 @@ function pickEncoder(ffmpeg: string): Promise<string[]> {
   return encoder;
 }
 
+let gfx: Promise<boolean> | null = null;
+
+/** Whether this ffmpeg build has Windows Graphics Capture. */
+function hasGfxCapture(ffmpeg: string): Promise<boolean> {
+  gfx ??= run(ffmpeg, ['-filters']).then(({ log }) => /\bgfxcapture\b/.test(log));
+  return gfx;
+}
+
 /** Probe monitors and encoders ahead of time so starting a recording is instant. */
 export async function warmUpCapture(ffmpeg: string) {
-  await listOutputs(ffmpeg);
+  if (await hasGfxCapture(ffmpeg)) await listMonitors(ffmpeg);
+  else await listOutputs(ffmpeg);
   await pickEncoder(ffmpeg);
 }
 
@@ -80,30 +119,42 @@ export type NativeCapture = {
 export async function startNativeCapture(opts: {
   ffmpeg: string;
   display: Display;
+  /** Position of the display in Electron's display list. */
+  order: number;
   primary: boolean;
   crop: Crop | null;
   out: string;
 }): Promise<NativeCapture | null> {
   const { ffmpeg, display, crop, out } = opts;
-  const idx = await outputFor(ffmpeg, display, opts.primary);
-  if (idx === null) return null;
-  const enc = await pickEncoder(ffmpeg);
-
   const W = Math.round(display.bounds.width * display.scaleFactor);
   const H = Math.round(display.bounds.height * display.scaleFactor);
-  let grab = `ddagrab=output_idx=${idx}:framerate=60:draw_mouse=0`;
-  if (crop) {
-    const even = (v: number) => Math.max(2, Math.floor(v / 2) * 2);
+  const even = (v: number) => Math.max(2, Math.floor(v / 2) * 2);
+  const area = crop && (() => {
     const x = even(crop.x * W);
     const y = even(crop.y * H);
-    const w = Math.min(even(crop.w * W), W - x);
-    const h = Math.min(even(crop.h * H), H - y);
-    grab += `:offset_x=${x}:offset_y=${y}:video_size=${w}x${h}`;
+    return { x, y, w: Math.min(even(crop.w * W), W - x), h: Math.min(even(crop.h * H), H - y) };
+  })();
+
+  let grab: string;
+  // Windows Graphics Capture only sends frames when the screen changes; -r below
+  // repeats frames so the file keeps a constant 60 fps like ddagrab's.
+  let cfr: string[] = [];
+  const monitor = (await hasGfxCapture(ffmpeg)) ? await monitorFor(ffmpeg, display, opts.order) : null;
+  if (monitor !== null) {
+    grab = `gfxcapture=monitor_idx=${monitor}:capture_cursor=0:max_framerate=60`;
+    if (area) grab += `:crop_left=${area.x}:crop_top=${area.y}:crop_right=${W - area.x - area.w}:crop_bottom=${H - area.y - area.h}`;
+    cfr = ['-fps_mode', 'cfr', '-r', '60'];
+  } else {
+    const idx = await outputFor(ffmpeg, display, opts.primary);
+    if (idx === null) return null;
+    grab = `ddagrab=output_idx=${idx}:framerate=60:draw_mouse=0`;
+    if (area) grab += `:offset_x=${area.x}:offset_y=${area.y}:video_size=${area.w}x${area.h}`;
   }
+  const enc = await pickEncoder(ffmpeg);
 
   const proc: ChildProcess = spawn(
     ffmpeg,
-    ['-hide_banner', '-y', '-f', 'lavfi', '-i', grab, '-vf', 'hwdownload,format=bgra,format=nv12', ...enc, '-g', '60', '-an', '-movflags', '+faststart', out],
+    ['-hide_banner', '-y', '-f', 'lavfi', '-i', grab, '-vf', 'hwdownload,format=bgra,format=nv12', ...cfr, ...enc, '-g', '60', '-an', '-movflags', '+faststart', out],
     { windowsHide: true },
   );
   let log = '';
