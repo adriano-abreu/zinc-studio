@@ -1,5 +1,6 @@
 // Renders build/icon.svg to build/icon.png (1024px) using Electron's offscreen renderer.
 // usage: npx electron scripts/make-icon.cjs
+// NOTE: superseded by scripts/make-ico.cjs (builds from build/new-icon.png); running this overwrites icon.png with the old design.
 const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');

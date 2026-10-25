@@ -1,7 +1,7 @@
 {
   "name": "zinc-studio",
   "productName": "Zinc Studio",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "description": "Gravador de tela com zoom automático, rastreio de mouse e editor.",
   "author": "Adriano",
   "main": "dist/main/main.js",
@@ -44,6 +44,7 @@
     "files": [
       "dist/**/*",
       "build/icon.png",
+      "build/icon.ico",
       "package.json"
     ],
     "extraResources": [
@@ -61,13 +62,16 @@
       "target": [
         "nsis"
       ],
-      "icon": "build/icon.png"
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "shortcutName": "Zinc Studio"
+      "shortcutName": "Zinc Studio",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
     }
   }
 }
