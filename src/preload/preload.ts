@@ -53,4 +53,9 @@ contextBridge.exposeInMainWorld('zinc', {
   saveImage: (name: string, dataUrl: string) => ipcRenderer.invoke('image:save', name, dataUrl),
   copyImage: (dataUrl: string) => ipcRenderer.invoke('image:copy', dataUrl),
   reveal: (p: string) => ipcRenderer.invoke('shell:reveal', p),
+
+  listWallpapers: () => ipcRenderer.invoke('wallpapers:list'),
+  addWallpaperFolder: () => ipcRenderer.invoke('wallpapers:add-folder'),
+  removeWallpaperFolder: (dir: string) => ipcRenderer.invoke('wallpapers:remove-folder', dir),
+  loadWallpaper: (file: string) => ipcRenderer.invoke('wallpapers:load', file),
 });

@@ -104,7 +104,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>Um visual que vende o vídeo</h3>
-      Catorze fundos prontos, gradientes e cores próprios ou uma imagem sua com desfoque. Ajuste margem, cantos, borda interna, sombra e correção de cor, e escolha a proporção certa para YouTube, Instagram, Reels ou TikTok. Salve o visual em <b>predefinições</b> para reaproveitar nos próximos projetos.
+      Catorze fundos prontos, <b>182 wallpapers</b> em nove coleções (Energy, Glassmorphism, Iridescent, macOS, Midnight, Radiant, Raycast, Spring e Sunset), gradientes e cores próprios ou uma imagem sua com desfoque. Ajuste margem, cantos, borda interna, sombra e correção de cor, e escolha a proporção certa para YouTube, Instagram, Reels ou TikTok. Salve o visual em <b>predefinições</b> para reaproveitar nos próximos projetos.
     </td>
     <td width="50%" valign="top">
       <h3>Exporte para qualquer lugar</h3>
@@ -129,7 +129,7 @@
     </td>
     <td width="33%" valign="top">
       <h4>📦 Saída</h4>
-      MP4 (H.264 ou HEVC), GIF e quadro avulso · 720p a 4K · 24, 30 e 60 fps · Fundos, gradientes e imagem própria · Margem, cantos, borda e sombra · Correção de cor · Proporções original, 16:9, 4:3, 1:1, 4:5, 3:4, 9:16 e livre · Predefinições · Biblioteca de projetos com busca e miniaturas
+      MP4 (H.264 ou HEVC), GIF e quadro avulso · 720p a 4K · 24, 30 e 60 fps · 182 wallpapers em 9 coleções, fundos, gradientes e imagem própria · Margem, cantos, borda e sombra · Correção de cor · Proporções original, 16:9, 4:3, 1:1, 4:5, 3:4, 9:16 e livre · Predefinições · Biblioteca de projetos com busca e miniaturas
     </td>
   </tr>
 </table>
@@ -162,6 +162,7 @@
 - **Mouse e cliques:** o [`uiohook-napi`](https://github.com/SnosMe/uiohook-napi) registra o mouse globalmente durante a gravação, sincronizado com o início do vídeo.
 - **Motor de movimento:** câmera e cursor são guiados por molas amortecidas (massa, rigidez e amortecimento), simuladas uma vez sobre toda a timeline a 240 Hz. Por ser determinística, a simulação mostra o mesmo movimento ao arrastar, na prévia e na exportação.
 - **Um só renderizador:** a mesma função `drawFrame` desenha cada quadro no canvas da prévia e no canvas da exportação.
+- **Wallpapers:** as 182 imagens ficam em `assets/wallpapers` (copiadas para `resources/wallpapers` no instalador) e as miniaturas da galeria em `assets/wallpapers/.thumbs`, geradas pelo `scripts/extract-wallpapers.mjs`. O projeto guarda só a referência (`library:Coleção/arquivo.jpg`) e a imagem é recarregada ao abrir, então o `project.json` continua com poucos kilobytes.
 - **Exportação:** os trechos mantidos são renderizados em tempo real, gravados com `MediaRecorder` junto com o áudio original e convertidos pelo ffmpeg em MP4 ou GIF.
 - **Projetos locais:** cada gravação vira uma pasta em `%APPDATA%\Zinc Studio\projects`, com o vídeo, os dados do mouse e as suas edições. Nada sai do seu computador.
 
@@ -188,6 +189,7 @@ Outros comandos:
 ```sh
 npm run typecheck  # checa os tipos do TypeScript
 npm run dist       # baixa o ffmpeg para vendor/ e gera o instalador do Windows em release/
+npm run extract:wallpapers -- "C:\caminho\app.asar"   # reextrai a biblioteca de wallpapers e as miniaturas
 ```
 
 Em desenvolvimento, o app usa o ffmpeg de `vendor/ffmpeg.exe` e, se ele não estiver lá, o do `ffmpeg-static` (versão 6, sem Windows Graphics Capture). Rode `npm run fetch:ffmpeg` uma vez para ter a captura completa.

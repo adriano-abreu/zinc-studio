@@ -69,11 +69,23 @@ export type CameraLook = {
   shrinkOnZoom: boolean;
 };
 
+/** A shelf of wallpapers: the app's bundled library, the system's own, or a folder the user added. */
+export type WallpaperGroup = {
+  id: string;
+  name: string;
+  /** null for the bundled library and the system's wallpapers, which cannot be removed. */
+  dir: string | null;
+  kind: 'library' | 'system' | 'folder';
+  items: { file: string; name: string; thumb: string }[];
+};
+
 /** Everything about how the video looks, as opposed to what is in it (cuts, zooms, masks). */
 export type Look = {
   /** A preset id, or "custom" (image), "color" or "gradient". */
   background: string;
   customBackground: string | null;
+  /** Path of the wallpaper `customBackground` was loaded from, so the gallery can show it selected. */
+  bgWallpaper: string | null;
   bgColor: string;
   bgGradient: [string, string];
   bgAngle: number;
@@ -246,6 +258,10 @@ declare global {
       saveImage(name: string, dataUrl: string): Promise<string | null>;
       copyImage(dataUrl: string): Promise<void>;
       reveal(p: string): Promise<void>;
+      listWallpapers(): Promise<WallpaperGroup[]>;
+      addWallpaperFolder(): Promise<void>;
+      removeWallpaperFolder(dir: string): Promise<void>;
+      loadWallpaper(file: string): Promise<string>;
     };
   }
 }
