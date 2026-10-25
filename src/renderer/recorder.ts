@@ -26,7 +26,7 @@ async function openAudio(cfg: RecordStart) {
     // for the screen to change before delivering anything (up to 5 s on a still screen).
     const display = await navigator.mediaDevices.getUserMedia({
       audio: { mandatory: { chromeMediaSource: 'desktop' } },
-      video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: cfg.sourceId, maxWidth: 320, maxHeight: 180, maxFrameRate: 1 } },
+      video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: cfg.screenSourceId, maxWidth: 320, maxHeight: 180, maxFrameRate: 1 } },
     } as unknown as MediaStreamConstraints);
     display.getVideoTracks().forEach((t) => t.stop());
     if (display.getAudioTracks().length) {
@@ -87,13 +87,13 @@ const webcamMeta = (cam: { startedAt: number } | null, videoStartedAt: number) =
   cam ? { webcam: { file: 'webcam.webm', offset: (cam.startedAt - videoStartedAt) / 1000 } } : {};
 
 /**
- * Screen and area recordings: ffmpeg grabs the video without the system cursor (the
- * editor draws a smoothed one), while audio is recorded here and muxed in afterwards.
+ * Screen, area and window recordings: ffmpeg grabs the video without the system cursor
+ * (the editor draws a smoothed one), while audio is recorded here and muxed in afterwards.
  * Resolves undefined when native capture is unavailable, so the caller can fall back.
  */
 async function recordNative(cfg: RecordStart): Promise<Project | null | undefined> {
   const audio = await openAudio(cfg);
-  const native = await window.zinc.nativeStart(cfg.displayId, cfg.crop);
+  const native = await window.zinc.nativeStart(cfg.displayId, cfg.crop, cfg.kind === 'window' ? cfg.sourceId : undefined);
   if (!native) {
     audio?.close();
     return undefined;
@@ -169,15 +169,13 @@ async function recordNative(cfg: RecordStart): Promise<Project | null | undefine
  * project, or null when the recording was discarded.
  */
 export async function record(cfg: RecordStart): Promise<Project | null> {
-  if (cfg.kind !== 'window') {
-    try {
-      const project = await recordNative(cfg);
-      if (project !== undefined) return project;
-    } catch (err) {
-      await window.zinc.nativeDiscard().catch(() => {});
-      await window.zinc.recordingFinished();
-      throw err;
-    }
+  try {
+    const project = await recordNative(cfg);
+    if (project !== undefined) return project;
+  } catch (err) {
+    await window.zinc.nativeDiscard().catch(() => {});
+    await window.zinc.recordingFinished();
+    throw err;
   }
   let cleanup = () => {};
   try {

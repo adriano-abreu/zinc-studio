@@ -16,6 +16,7 @@ import {
 import { spawn } from 'node:child_process';
 import { startNativeCapture, warmUpCapture, type NativeCapture } from './capture';
 import { hideCursorWhileMoving, initCursorHiding, releaseCursor, stopCursorHiding } from './hidecursor';
+import { capturedRect, focusWindow, hwndOf, windowRect, type Rect } from './window';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -298,19 +299,26 @@ async function beginRecording(req: RecordRequest) {
   const displays = screen.getAllDisplays();
   let display = displays.find((d) => String(d.id) === req.displayId) ?? screen.getPrimaryDisplay();
   let sourceId = req.sourceId;
-  if (req.kind !== 'window') {
-    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
-    sourceId = (sources.find((s) => s.display_id === String(display.id)) ?? sources[0]).id;
-  } else {
-    display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const hwnd = req.kind === 'window' && sourceId ? hwndOf(sourceId) : null;
+  if (req.kind === 'window') {
+    // Countdown, bar and system audio go to the monitor the window is on.
+    const rect = hwnd ? windowRect(hwnd) : null;
+    display = rect
+      ? screen.getDisplayMatching(screen.screenToDipRect(null, { x: rect.x, y: rect.y, width: rect.w, height: rect.h }))
+      : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   }
+  const screens = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+  const screenSourceId = (screens.find((s) => s.display_id === String(display.id)) ?? screens[0]).id;
+  if (req.kind !== 'window') sourceId = screenSourceId;
   closeOverlays();
   toolbarWindow?.hide();
+  if (hwnd) focusWindow(hwnd);
   if (req.kind === 'area' && req.crop && req.highlightArea) showDim(display, req.crop);
   await showCountdown(display, req.countdown);
   mainWindow?.webContents.send('record:start', {
     kind: req.kind,
     sourceId,
+    screenSourceId,
     displayId: String(display.id),
     crop: req.crop ?? null,
     micId: req.micId,
@@ -336,6 +344,8 @@ const tracking = {
   pauses: [] as [number, number][],
   pausedAt: null as number | null,
   timer: null as NodeJS.Timeout | null,
+  /** Window recordings: the captured part of the window and the video size (physical px). */
+  window: null as { hwnd: bigint; rect: (hwnd: bigint) => Rect | null; x: number; y: number; w: number; h: number } | null,
 };
 
 const elapsed = () => (Date.now() - tracking.startedAt) / 1000;
@@ -366,8 +376,7 @@ function getHook() {
     uiohook.on('mousedown', (e: { x: number; y: number; button: number }) => {
       if (!tracking.active || !tracking.display) return;
       // uiohook reports physical pixels; convert to DIP before normalising.
-      const dip = screen.screenToDipPoint({ x: e.x, y: e.y });
-      const n = normalise(dip, tracking.display);
+      const n = tracking.window ? toWindow(e) : normalise(screen.screenToDipPoint({ x: e.x, y: e.y }), tracking.display);
       tracking.clicks.push({ t: elapsed(), ...n, button: e.button });
     });
     // The release closes a press into a drag interval (the editor uses it to clean up
@@ -398,13 +407,28 @@ function normalise(p: { x: number; y: number }, d: Display) {
   };
 }
 
+/**
+ * A physical screen point in the recorded window's frame. The window may be moved while
+ * recording; the capture keeps its first size, so only the origin follows the window.
+ */
+function toWindow(p: { x: number; y: number }) {
+  const w = tracking.window!;
+  return { x: (p.x - w.x) / w.w, y: (p.y - w.y) / w.h };
+}
+
 function startTracking(displayId: string, startedAt: number) {
   const display = screen.getAllDisplays().find((d) => String(d.id) === displayId) ?? screen.getPrimaryDisplay();
   Object.assign(tracking, { active: true, startedAt, display, cursor: [], clicks: [], keys: [], pauses: [], pausedAt: null });
   getHook();
   tracking.timer = setInterval(() => {
     const p = screen.getCursorScreenPoint();
-    tracking.cursor.push({ t: (Date.now() - startedAt) / 1000, ...normalise(p, display) });
+    const w = tracking.window;
+    if (w) {
+      const rect = w.rect(w.hwnd);
+      if (rect) Object.assign(w, { x: rect.x, y: rect.y });
+    }
+    const n = w ? toWindow(screen.dipToScreenPoint(p)) : normalise(p, display);
+    tracking.cursor.push({ t: (Date.now() - startedAt) / 1000, ...n });
   }, 1000 / 60);
 }
 
@@ -416,12 +440,16 @@ function stopTracking() {
   if (tracking.pausedAt !== null) tracking.pauses.push([tracking.pausedAt, elapsed()]);
   tracking.pausedAt = null;
   const d = tracking.display ?? screen.getPrimaryDisplay();
+  const w = tracking.window;
+  tracking.window = null;
   return {
     cursor: tracking.cursor,
     clicks: tracking.clicks,
     keys: tracking.keys,
     pauses: tracking.pauses,
-    display: { width: d.bounds.width, height: d.bounds.height, scaleFactor: d.scaleFactor },
+    display: w
+      ? { width: Math.round(w.w / d.scaleFactor), height: Math.round(w.h / d.scaleFactor), scaleFactor: d.scaleFactor }
+      : { width: d.bounds.width, height: d.bounds.height, scaleFactor: d.scaleFactor },
   };
 }
 
@@ -621,10 +649,14 @@ function registerIpc() {
     }
   });
 
-  // ---- native capture (screen/area without the system cursor) ----
-  ipcMain.handle('native:start', async (_e, displayId: string, crop: Crop | null) => {
+  // ---- native capture (screen/area/window without the system cursor) ----
+  ipcMain.handle('native:start', async (_e, displayId: string, crop: Crop | null, windowSourceId?: string) => {
     const displays = screen.getAllDisplays();
     const display = displays.find((d) => String(d.id) === displayId) ?? screen.getPrimaryDisplay();
+    const hwnd = windowSourceId ? hwndOf(windowSourceId) : null;
+    const rect = hwnd ? windowRect(hwnd) : null;
+    // Without the window's frame the pointer cannot be placed; Chromium capture takes over.
+    if (windowSourceId && !rect) return null;
     const id = randomUUID();
     const dir = projectDir(id);
     await fs.mkdir(dir, { recursive: true });
@@ -635,9 +667,14 @@ function registerIpc() {
         order: displays.findIndex((d) => d.id === display.id),
         primary: display.id === screen.getPrimaryDisplay().id,
         crop,
+        hwnd,
         out: path.join(dir, 'screen.mp4'),
+        // Closing the recorded window ends the recording like the stop button.
+        onEnd: () => mainWindow?.webContents.send('recording:stop'),
       });
       if (!capture) throw new Error('monitor não encontrado para a captura nativa');
+      const part = hwnd && rect ? capturedRect(hwnd, capture.size ?? rect) : null;
+      tracking.window = hwnd && part ? { hwnd, rect: part.rect, x: part.at.x, y: part.at.y, ...(capture.size ?? part.at) } : null;
       nativeCapture = { capture, id, dir, dragsClean: hideCursorWhileMoving() };
       return { startedAt: capture.startedAt };
     } catch (err) {

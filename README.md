@@ -196,8 +196,7 @@ Em desenvolvimento, o app usa o ffmpeg de `vendor/ffmpeg.exe` e, se ele não est
 
 > [!IMPORTANT]
 > **Status:** o Zinc Studio está em alfa. Ele funciona para gravar, editar e exportar no dia a dia,
-> mas espere arestas: o zoom automático só funciona gravando a tela ou uma área (não uma janela),
-> a exportação leva o mesmo tempo que o vídeo, e por enquanto só o Windows é suportado.
+> mas espere arestas: a exportação leva o mesmo tempo que o vídeo, e por enquanto só o Windows é suportado.
 > Encontrou um problema? [Abra uma issue](https://github.com/adriano-abreu/zinc-studio/issues) com a versão do Windows,
 > a placa de vídeo e, se possível, um print.
 

@@ -17,6 +17,8 @@ function run(ffmpeg: string, args: string[]): Promise<{ code: number; log: strin
   return new Promise((resolve) => {
     const p = spawn(ffmpeg, ['-hide_banner', ...args], { windowsHide: true });
     let log = '';
+    // Listings like -filters go to stdout, logs to stderr.
+    p.stdout.on('data', (d: Buffer) => (log += d.toString()));
     p.stderr.on('data', (d: Buffer) => (log += d.toString()));
     p.on('error', () => resolve({ code: -1, log }));
     p.on('close', (code) => resolve({ code: code ?? -1, log }));
@@ -113,6 +115,8 @@ export async function warmUpCapture(ffmpeg: string) {
 export type NativeCapture = {
   /** Wall-clock ms at which ffmpeg started grabbing frames. */
   startedAt: number;
+  /** Size of the grabbed frames, in physical pixels. */
+  size: { w: number; h: number } | null;
   stop(): Promise<void>;
 };
 
@@ -123,7 +127,11 @@ export async function startNativeCapture(opts: {
   order: number;
   primary: boolean;
   crop: Crop | null;
+  /** Record only this window (Windows Graphics Capture) instead of the display. */
+  hwnd?: bigint | null;
   out: string;
+  /** Called when ffmpeg stops on its own (the recorded window was closed). */
+  onEnd?: () => void;
 }): Promise<NativeCapture | null> {
   const { ffmpeg, display, crop, out } = opts;
   const W = Math.round(display.bounds.width * display.scaleFactor);
@@ -139,8 +147,14 @@ export async function startNativeCapture(opts: {
   // Windows Graphics Capture only sends frames when the screen changes; -r below
   // repeats frames so the file keeps a constant 60 fps like ddagrab's.
   let cfr: string[] = [];
-  const monitor = (await hasGfxCapture(ffmpeg)) ? await monitorFor(ffmpeg, display, opts.order) : null;
-  if (monitor !== null) {
+  const gfxOk = await hasGfxCapture(ffmpeg);
+  if (opts.hwnd && !gfxOk) return null;
+  const monitor = gfxOk && !opts.hwnd ? await monitorFor(ffmpeg, display, opts.order) : null;
+  if (opts.hwnd) {
+    // Encoders want even sizes; a resized window keeps the first size (cropped or padded).
+    grab = `gfxcapture=hwnd=${opts.hwnd}:capture_cursor=0:max_framerate=60:width=-2:height=-2`;
+    cfr = ['-fps_mode', 'cfr', '-r', '60'];
+  } else if (monitor !== null) {
     grab = `gfxcapture=monitor_idx=${monitor}:capture_cursor=0:max_framerate=60`;
     if (area) grab += `:crop_left=${area.x}:crop_top=${area.y}:crop_right=${W - area.x - area.w}:crop_bottom=${H - area.y - area.h}`;
     cfr = ['-fps_mode', 'cfr', '-r', '60'];
@@ -166,10 +180,22 @@ export async function startNativeCapture(opts: {
     });
     proc.on('close', (code) => reject(new Error(`captura nativa falhou (${code})\n${log}`)));
   });
-  const exited = new Promise<void>((resolve) => proc.on('close', () => resolve()));
+  let stopping = false;
+  const m = log.match(/Video: wrapped_avframe, d3d11, (\d+)x(\d+)/);
+  const size = m ? { w: +m[1], h: +m[2] } : null;
+  const exited = new Promise<void>((resolve) =>
+    proc.on('close', () => {
+      if (!stopping) opts.onEnd?.();
+      resolve();
+    }),
+  );
+  proc.stdin!.on('error', () => {}); // ffmpeg already gone
   return {
     startedAt,
+    size,
     async stop() {
+      stopping = true;
+      if (proc.exitCode !== null) return;
       proc.stdin!.write('q');
       const timer = setTimeout(() => proc.kill(), 10_000);
       await exited;
