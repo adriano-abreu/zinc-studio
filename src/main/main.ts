@@ -700,7 +700,7 @@ function registerIpc() {
 
   ipcMain.handle('project:load', async (_e, id: string) => {
     const dir = projectDir(id);
-    const project = JSON.parse(await fs.readFile(path.join(dir, 'project.json'), 'utf8'));
+    const project = await hydrateWallpaper(JSON.parse(await fs.readFile(path.join(dir, 'project.json'), 'utf8')));
     const file = project.videoFile ?? 'video.webm';
     const video = await fs.readFile(path.join(dir, file));
     return {
@@ -712,6 +712,9 @@ function registerIpc() {
 
   ipcMain.handle('project:update', async (_e, id: string, patch: Record<string, unknown>) => {
     const file = path.join(projectDir(id), 'project.json');
+    const edits = patch.edits as { bgWallpaper?: string | null; customBackground?: string | null } | null | undefined;
+    // The image behind a wallpaper is reloaded from the wallpaper itself, so it is not written out.
+    if (edits?.bgWallpaper && edits.customBackground) patch = { ...patch, edits: { ...edits, customBackground: null } };
     const project = { ...JSON.parse(await fs.readFile(file, 'utf8')), ...patch };
     await fs.writeFile(file, JSON.stringify(project));
   });
@@ -834,6 +837,165 @@ function registerIpc() {
   ipcMain.handle('image:copy', (_e, dataUrl: string) => clipboard.writeImage(nativeImage.createFromDataURL(dataUrl)));
 
   ipcMain.handle('shell:reveal', (_e, p: string) => shell.showItemInFolder(p));
+
+  // The gallery shows the app's own library plus the wallpapers already on this machine
+  // (Windows' built-in ones and any folders the user adds).
+  ipcMain.handle('wallpapers:list', () => listWallpapers());
+  ipcMain.handle('wallpapers:add-folder', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)!;
+    const res = await dialog.showOpenDialog(win, { title: 'Escolher pasta de wallpapers', properties: ['openDirectory'] });
+    if (res.canceled || !res.filePaths[0]) return;
+    const folders = await wallpaperFolders();
+    if (!folders.includes(res.filePaths[0])) await saveWallpaperFolders([...folders, res.filePaths[0]]);
+  });
+  ipcMain.handle('wallpapers:remove-folder', async (_e, dir: string) => {
+    await saveWallpaperFolders((await wallpaperFolders()).filter((f) => f !== dir));
+  });
+  ipcMain.handle('wallpapers:load', (_e, file: string) => {
+    if (!file.startsWith(LIBRARY) && !knownWallpapers.has(file)) throw new Error('unknown wallpaper');
+    return wallpaperImage(file);
+  });
+}
+
+// ---------- wallpapers ----------
+
+/** `dir` is null for the bundled library and for the system's own wallpapers. */
+type WallpaperGroup = {
+  id: string;
+  name: string;
+  dir: string | null;
+  kind: 'library' | 'system' | 'folder';
+  items: { file: string; name: string; thumb: string }[];
+};
+
+const WALLPAPER_EXT = /\.(jpe?g|png|webp|bmp)$/i;
+const knownWallpapers = new Set<string>();
+const thumbCache = new Map<string, string>();
+const foldersFile = () => path.join(app.getPath('userData'), 'wallpaper-folders.json');
+
+/** The wallpapers the app ships with (assets/wallpapers). They live outside the asar so the
+ *  images can be read as plain files; extraResources copies them to resources/wallpapers. */
+const LIBRARY = 'library:';
+const libraryRoot = () => (app.isPackaged ? path.join(process.resourcesPath, 'wallpapers') : path.join(app.getAppPath(), 'assets', 'wallpapers'));
+
+/** "library:Raycast/blossom.jpg" → the file on disk, or null when the id escapes the library. */
+function libraryFile(id: string) {
+  const root = libraryRoot();
+  const file = path.resolve(root, ...id.slice(LIBRARY.length).split('/'));
+  return file.startsWith(root + path.sep) ? file : null;
+}
+
+/** The background image a wallpaper reference points at, as a data URL the canvas can draw. */
+function wallpaperImage(file: string) {
+  const src = file.startsWith(LIBRARY) ? libraryFile(file) : file;
+  if (!src || !existsSync(src)) throw new Error('wallpaper não encontrado');
+  let img = nativeImage.createFromPath(src);
+  if (img.isEmpty()) throw new Error('wallpaper ilegível');
+  if (img.getSize().width > 3840) img = img.resize({ width: 3840, quality: 'best' });
+  return `data:image/jpeg;base64,${img.toJPEG(92).toString('base64')}`;
+}
+
+/** The bundled library, one group per category, using the thumbnails next to the originals. */
+async function libraryGroups(): Promise<WallpaperGroup[]> {
+  const root = libraryRoot();
+  const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
+  const groups: WallpaperGroup[] = [];
+  for (const entry of entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).sort((a, b) => a.name.localeCompare(b.name))) {
+    const names = (await fs.readdir(path.join(root, entry.name)).catch(() => [])).filter((n) => WALLPAPER_EXT.test(n)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    if (!names.length) continue;
+    groups.push({
+      id: `${LIBRARY}${entry.name}`,
+      name: entry.name,
+      dir: null,
+      kind: 'library',
+      items: await Promise.all(
+        names.map(async (name) => {
+          const ref = `${LIBRARY}${entry.name}/${name}`;
+          const thumbFile = path.join(root, '.thumbs', entry.name, name.replace(/\.\w+$/, '.jpg'));
+          return { file: ref, name: path.parse(name).name, thumb: await thumb(thumbFile, path.join(root, entry.name, name)) };
+        }),
+      ),
+    });
+  }
+  return groups;
+}
+
+/** Wallpaper images are resolved on load instead of being stored in the project, so project.json
+ *  stays a few kilobytes even with a 5K wallpaper picked. */
+async function hydrateWallpaper<T extends { edits?: { background?: string; bgWallpaper?: string | null; customBackground?: string | null } | null }>(project: T): Promise<T> {
+  const edits = project.edits;
+  if (edits?.background !== 'custom' || !edits.bgWallpaper || edits.customBackground) return project;
+  try {
+    return { ...project, edits: { ...edits, customBackground: wallpaperImage(edits.bgWallpaper) } } as T;
+  } catch {
+    // The wallpaper was moved or deleted: keep the project, fall back to a plain background.
+    return { ...project, edits: { ...edits, background: 'zinc', customBackground: null } } as T;
+  }
+}
+
+async function wallpaperFolders(): Promise<string[]> {
+  try {
+    return JSON.parse(await fs.readFile(foldersFile(), 'utf8'));
+  } catch {
+    return [];
+  }
+}
+
+const saveWallpaperFolders = (folders: string[]) => fs.writeFile(foldersFile(), JSON.stringify(folders));
+
+async function scanImages(dir: string): Promise<string[]> {
+  const entries = await fs.readdir(dir, { recursive: true, withFileTypes: true }).catch(() => []);
+  return entries
+    .filter((d) => d.isFile() && WALLPAPER_EXT.test(d.name))
+    .map((d) => path.join(d.parentPath, d.name))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+}
+
+async function thumbnail(file: string) {
+  let thumb = thumbCache.get(file);
+  if (!thumb) {
+    const img = await nativeImage.createThumbnailFromPath(file, { width: 240, height: 160 }).catch(() => nativeImage.createFromPath(file).resize({ width: 240 }));
+    thumb = img.toDataURL();
+    thumbCache.set(file, thumb);
+  }
+  return thumb;
+}
+
+/** The gallery's swatch for a wallpaper: a thumbnail built at extraction time, or one scaled on
+ *  the fly for folders the user added (those have no `.thumbs` next to them). */
+async function thumb(thumbFile: string, source: string) {
+  const cached = thumbCache.get(thumbFile);
+  if (cached) return cached;
+  const prepared = await fs.readFile(thumbFile).catch(() => null);
+  const data = prepared
+    ? `data:image/jpeg;base64,${prepared.toString('base64')}`
+    : await nativeImage.createFromPath(source).resize({ width: 320 }).toDataURL();
+  thumbCache.set(thumbFile, data);
+  return data;
+}
+
+async function listWallpapers(): Promise<WallpaperGroup[]> {
+  const web = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'Web');
+  const sources: { id: string; name: string; dir: string | null; kind: WallpaperGroup['kind']; files: string[] }[] = [
+    { id: 'system', name: 'Windows', dir: null, kind: 'system', files: [...(await scanImages(path.join(web, 'Wallpaper'))), ...(await scanImages(path.join(web, 'Screen')))] },
+  ];
+  for (const dir of await wallpaperFolders()) sources.push({ id: `folder:${dir}`, name: path.basename(dir) || dir, dir, kind: 'folder', files: await scanImages(dir) });
+  const scanned = await Promise.all(
+    sources.map(async (s) => ({
+      id: s.id,
+      name: s.name,
+      dir: s.dir,
+      kind: s.kind,
+      items: await Promise.all(
+        s.files.map(async (file) => {
+          knownWallpapers.add(file);
+          return { file, name: path.parse(file).name, thumb: await thumbnail(file) };
+        }),
+      ),
+    })),
+  );
+  // The bundled library comes first: it is the reason most people open this tab.
+  return [...(await libraryGroups()), ...scanned.filter((g) => g.items.length)];
 }
 
 // ---------- lifecycle ----------

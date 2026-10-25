@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ColorInput, Section, Segmented, Slider, Toggle } from './controls';
 import { Icon } from './icons';
 import { DEFAULT_LOOK, loadPresets, lookOf, randomColor, randomGradient, savePresets, type Preset } from './look';
 import { ASPECTS, BACKGROUNDS } from './render';
-import type { Edits, Look, Mask, Project, Segment, Zoom } from './types';
+import type { Edits, Look, Mask, Project, Segment, WallpaperGroup, Zoom } from './types';
 
 export type Tab = 'bg' | 'frame' | 'cursor' | 'motion' | 'webcam' | 'audio' | 'keys' | 'color' | 'presets';
 
@@ -72,25 +72,81 @@ export function Inspector(p: Props) {
 
 type LookProps = { edits: Edits; setLook: (patch: Partial<Look>) => void };
 
+type BgTab = 'wallpaper' | 'gradient' | 'color' | 'image';
+
+const SOLIDS = ['#000000', '#18181b', '#3f3f46', '#a1a1aa', '#fafafa', '#7f1d1d', '#c2410c', '#ca8a04', '#15803d', '#0e7490', '#1d4ed8', '#6d28d9', '#be185d', '#fecaca', '#fde68a', '#bbf7d0', '#bae6fd', '#e9d5ff'];
+
+function bgTabOf(e: Edits): BgTab {
+  if (e.background === 'custom') return e.bgWallpaper ? 'wallpaper' : 'image';
+  if (e.background === 'color' || BACKGROUNDS.find((b) => b.id === e.background)?.css.startsWith('#')) return 'color';
+  return 'gradient';
+}
+
+/** Laid out like Screen Studio: one tab per kind of background, each with its own picker, blur underneath. */
 function BackgroundTab({ edits, set, setLook }: LookProps & { set: Props['set'] }) {
+  const [tab, setTab] = useState<BgTab>(() => bgTabOf(edits));
+  const [addFolder, setAddFolder] = useState(0);
+  const gradients = BACKGROUNDS.filter((b) => !b.css.startsWith('#'));
+  const solids = BACKGROUNDS.filter((b) => b.css.startsWith('#'));
+  const userImage = edits.background === 'custom' && !edits.bgWallpaper ? edits.customBackground : null;
+
   return (
     <>
-      <Section title="Fundo">
-        <Segmented
-          value={['color', 'gradient', 'custom'].includes(edits.background) ? edits.background : 'preset'}
-          options={[['preset', 'Prontos'], ['gradient', 'Gradiente'], ['color', 'Cor'], ['custom', 'Imagem']] as const}
-          onChange={(v) => set('background', v === 'preset' ? 'zinc' : v === 'custom' && !edits.customBackground ? edits.background : v)}
-        />
-        <div className="swatches">
-          {BACKGROUNDS.map((b) => (
-            <button key={b.id} title={b.label} className={`swatch ${edits.background === b.id ? 'on' : ''}`} style={{ background: b.css }} onClick={() => set('background', b.id)} />
+      <Section
+        title="Fundo"
+        action={
+          tab === 'wallpaper' && (
+            <button className="icon-btn" title="Adicionar pasta de wallpapers" onClick={() => setAddFolder((n) => n + 1)}>
+              <Icon name="folder" />
+            </button>
+          )
+        }
+      >
+        <div className="segmented small bg-tabs">
+          {([['wallpaper', 'Wallpaper'], ['gradient', 'Gradiente'], ['color', 'Cor'], ['image', 'Imagem']] as const).map(([k, l]) => (
+            <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>
+              {l}
+            </button>
           ))}
-          <label
-            className={`swatch upload ${edits.background === 'custom' ? 'on' : ''}`}
-            title="Imagem própria"
-            style={edits.customBackground ? { backgroundImage: `url(${edits.customBackground})` } : undefined}
-          >
-            {!edits.customBackground && <Icon name="image" />}
+        </div>
+
+        {tab === 'wallpaper' && <Wallpapers edits={edits} setLook={setLook} addFolder={addFolder} />}
+
+        {tab === 'gradient' && (
+          <div className="bg-grid">
+            {gradients.map((b) => (
+              <button key={b.id} title={b.label} className={`swatch ${edits.background === b.id ? 'on' : ''}`} style={{ background: b.css }} onClick={() => set('background', b.id)} />
+            ))}
+            <button
+              title="Gradiente personalizado"
+              className={`swatch ${edits.background === 'gradient' ? 'on' : ''}`}
+              style={{ background: `linear-gradient(${edits.bgAngle}deg, ${edits.bgGradient[0]}, ${edits.bgGradient[1]})` }}
+              onClick={() => set('background', 'gradient')}
+            >
+              <Icon name="edit" size={14} />
+            </button>
+          </div>
+        )}
+
+        {tab === 'color' && (
+          <div className="bg-grid">
+            {solids.map((b) => (
+              <button key={b.id} title={b.label} className={`swatch ${edits.background === b.id ? 'on' : ''}`} style={{ background: b.css }} onClick={() => set('background', b.id)} />
+            ))}
+            {SOLIDS.map((c) => (
+              <button key={c} title={c} className={`swatch ${edits.background === 'color' && edits.bgColor === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setLook({ background: 'color', bgColor: c })} />
+            ))}
+          </div>
+        )}
+
+        {tab === 'image' && (
+          <label className={`bg-drop ${userImage ? 'has-image' : ''}`} style={userImage ? { backgroundImage: `url(${userImage})` } : undefined}>
+            {!userImage && (
+              <>
+                <Icon name="image" size={20} />
+                <span>Escolher imagem…</span>
+              </>
+            )}
             <input
               type="file"
               accept="image/*"
@@ -99,31 +155,94 @@ function BackgroundTab({ edits, set, setLook }: LookProps & { set: Props['set'] 
                 const f = e.target.files?.[0];
                 if (!f) return;
                 const r = new FileReader();
-                r.onload = () => setLook({ background: 'custom', customBackground: r.result as string });
+                r.onload = () => setLook({ background: 'custom', customBackground: r.result as string, bgWallpaper: null });
                 r.readAsDataURL(f);
               }}
             />
           </label>
-        </div>
+        )}
       </Section>
-      {edits.background === 'gradient' && (
-        <Section title="Gradiente" action={<button className="icon-btn" title="Cores aleatórias" onClick={() => setLook({ bgGradient: randomGradient() })}><Icon name="dice" /></button>}>
+
+      {tab === 'gradient' && edits.background === 'gradient' && (
+        <Section title="Gradiente personalizado" action={<button className="icon-btn" title="Cores aleatórias" onClick={() => setLook({ bgGradient: randomGradient() })}><Icon name="dice" /></button>}>
           <ColorInput label="Início" value={edits.bgGradient[0]} onChange={(v) => setLook({ bgGradient: [v, edits.bgGradient[1]] })} />
           <ColorInput label="Fim" value={edits.bgGradient[1]} onChange={(v) => setLook({ bgGradient: [edits.bgGradient[0], v] })} />
           <Slider label="Ângulo" value={edits.bgAngle} min={0} max={360} step={5} onChange={(v) => setLook({ bgAngle: v })} format={(v) => `${v}°`} />
         </Section>
       )}
-      {edits.background === 'color' && (
-        <Section title="Cor sólida" action={<button className="icon-btn" title="Cor aleatória" onClick={() => setLook({ bgColor: randomColor() })}><Icon name="dice" /></button>}>
-          <ColorInput label="Cor" value={edits.bgColor} onChange={(v) => setLook({ bgColor: v })} />
+      {tab === 'color' && (
+        <Section title="Cor personalizada" action={<button className="icon-btn" title="Cor aleatória" onClick={() => setLook({ background: 'color', bgColor: randomColor() })}><Icon name="dice" /></button>}>
+          <ColorInput label="Cor" value={edits.bgColor} onChange={(v) => setLook({ background: 'color', bgColor: v })} />
         </Section>
       )}
-      {edits.background === 'custom' && (
-        <Section title="Imagem">
+      {edits.background === 'custom' && (tab === 'wallpaper' || tab === 'image') && (
+        <Section title="Desfoque do fundo">
           <Slider label="Desfoque" value={edits.bgBlur} min={0} max={60} step={1} onChange={(v) => setLook({ bgBlur: v })} format={(v) => `${v}`} />
         </Section>
       )}
     </>
+  );
+}
+
+// Listing reads and thumbnails every file, so it is done once per session and shared by every editor.
+let wallpaperList: Promise<WallpaperGroup[]> | null = null;
+
+/** macOS first, as in Screen Studio; then the rest of the library, the system's own and the user's folders. */
+const shelfRank = (g: WallpaperGroup) => (g.name.toLowerCase() === 'macos' ? 0 : g.kind === 'library' ? 1 : g.kind === 'system' ? 2 : 3);
+
+/** Every wallpaper in one scrolling grid, with a small heading per shelf. */
+function Wallpapers({ edits, setLook, addFolder }: LookProps & { addFolder: number }) {
+  const [groups, setGroups] = useState<WallpaperGroup[] | null>(null);
+  const [loading, setLoading] = useState<string | null>(null);
+  const refresh = (force = false) => {
+    if (force || !wallpaperList) wallpaperList = window.zinc.listWallpapers();
+    wallpaperList.then(setGroups, () => setGroups([]));
+  };
+  useEffect(() => refresh(), []);
+  useEffect(() => {
+    if (addFolder) window.zinc.addWallpaperFolder().then(() => refresh(true));
+  }, [addFolder]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const pick = async (file: string) => {
+    setLoading(file);
+    try {
+      setLook({ background: 'custom', customBackground: await window.zinc.loadWallpaper(file), bgWallpaper: file });
+    } finally {
+      setLoading(null);
+    }
+  };
+
+  if (!groups) return <div className="hint">Procurando wallpapers…</div>;
+  const shelves = [...groups].sort((a, b) => shelfRank(a) - shelfRank(b));
+  const selected = edits.background === 'custom' ? edits.bgWallpaper : null;
+
+  return (
+    <div className="wallpaper-scroll">
+      {shelves.map((g) => (
+        <div key={g.id} className="wallpaper-group">
+          <div className="wallpaper-head">
+            <span>{g.name}</span>
+            {g.dir && (
+              <button className="icon-btn" title="Remover pasta" onClick={() => window.zinc.removeWallpaperFolder(g.dir!).then(() => refresh(true))}>
+                <Icon name="close" size={12} />
+              </button>
+            )}
+          </div>
+          <div className="bg-grid">
+            {g.items.map((w) => (
+              <button
+                key={w.file}
+                title={w.name}
+                className={`swatch wallpaper ${selected === w.file ? 'on' : ''} ${loading === w.file ? 'loading' : ''}`}
+                style={{ backgroundImage: `url(${w.thumb})` }}
+                onClick={() => pick(w.file)}
+              />
+            ))}
+          </div>
+        </div>
+      ))}
+      {!shelves.length && <div className="hint">Nenhum wallpaper encontrado.</div>}
+    </div>
   );
 }
 

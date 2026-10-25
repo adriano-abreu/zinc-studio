@@ -387,6 +387,23 @@ input[type='range']:active::-webkit-slider-thumb { transform: scale(1.2); }
 .color-input { cursor: pointer; }
 .color-chip { position: relative; width: 46px; height: 24px; border-radius: 6px; border: 1px solid var(--line-strong); overflow: hidden; }
 .color-chip input { position: absolute; inset: -8px; width: calc(100% + 16px); height: calc(100% + 16px); opacity: 0; cursor: pointer; }
+.bg-tabs { display: flex; width: 100%; }
+.bg-tabs button { flex: 1; justify-content: center; padding: 0 4px; }
+.bg-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.bg-grid .swatch { aspect-ratio: 16 / 10; border-radius: 7px; }
+.wallpaper-scroll { display: flex; flex-direction: column; gap: 12px; max-height: 420px; overflow-y: auto; margin-right: -6px; padding: 2px 6px 2px 2px; }
+.wallpaper-scroll::-webkit-scrollbar { width: 6px; }
+.wallpaper-scroll::-webkit-scrollbar-thumb { background: var(--zinc-700); border-radius: 99px; }
+.wallpaper-scroll::-webkit-scrollbar-track { background: transparent; }
+.wallpaper-group { display: flex; flex-direction: column; gap: 6px; }
+.wallpaper-head { display: flex; align-items: center; justify-content: space-between; min-height: 18px; color: var(--zinc-500); font-size: 11px; font-weight: 500; }
+.wallpaper-head .icon-btn { width: 18px; height: 18px; }
+.swatch.wallpaper.loading { opacity: .5; cursor: progress; }
+.bg-drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; aspect-ratio: 16 / 9; border-radius: 9px;
+  border: 1px dashed var(--line-strong); color: var(--muted); font-size: 12px; cursor: pointer; background-size: cover; background-position: center;
+  transition: border-color .15s, color .15s; }
+.bg-drop:hover { border-color: var(--zinc-500); color: var(--text); }
+.bg-drop.has-image { border-style: solid; }
 .swatch.upload { display: grid; place-items: center; color: var(--muted); background-size: cover; background-position: center; cursor: pointer; }
 kbd { font: inherit; font-size: 11px; color: var(--zinc-500); padding: 1px 5px; border: 1px solid var(--line-strong); border-radius: 4px; }
 
