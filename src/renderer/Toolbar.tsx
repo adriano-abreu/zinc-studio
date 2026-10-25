@@ -7,7 +7,7 @@ type Mode = 'screen' | 'window' | 'area' | null;
 type Popover = 'windows' | 'mic' | 'camera' | 'settings' | null;
 
 const BAR_HEIGHT = 84;
-const POPOVER_HEIGHT = { windows: 460, mic: 300, camera: 300, settings: 380 } as const;
+const POPOVER_HEIGHT = { windows: 520, mic: 300, camera: 300, settings: 380 } as const;
 
 /** Floating capture toolbar: pick what to record and the audio inputs. */
 export function Toolbar() {
@@ -17,6 +17,7 @@ export function Toolbar() {
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   const [cams, setCams] = useState<MediaDeviceInfo[]>([]);
   const [windows, setWindows] = useState<Source[] | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
 
   const update = (p: Partial<CapturePrefs>) =>
     setPrefs((cur) => {
@@ -32,6 +33,7 @@ export function Toolbar() {
     });
     const off = window.zinc.onPickCancelled(() => setMode(null));
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && popover === 'windows' && picked) return record(picked);
       if (e.key !== 'Escape') return;
       if (popover) open(null);
       else if (mode) cancelMode();
@@ -60,13 +62,26 @@ export function Toolbar() {
     setMode(m);
     if (m === 'window') {
       window.zinc.cancelPick();
-      setWindows(null);
       open('windows');
-      window.zinc.listSources().then((s) => setWindows(s.filter((x) => x.kind === 'window' && x.name.trim())));
+      loadWindows();
     } else {
       open(null);
       window.zinc.startPick(m);
     }
+  }
+
+  // A click only selects the window, like OpenScreen's picker; recording waits for "Gravar" or a double-click.
+  function loadWindows() {
+    setWindows(null);
+    setPicked(null);
+    window.zinc
+      .listSources()
+      .then((s) => setWindows(s.filter((x) => x.kind === 'window' && x.name.trim())))
+      .catch(() => setWindows([]));
+  }
+
+  function record(sourceId: string) {
+    window.zinc.beginRecording({ kind: 'window', sourceId, ...prefs });
   }
 
   const micName = prefs.micId ? mics.find((m) => m.deviceId === prefs.micId)?.label || 'Microfone' : 'Sem microfone';
@@ -80,21 +95,43 @@ export function Toolbar() {
             <strong>Escolha uma janela</strong>
             <span className="muted small">Zoom automático só funciona gravando a tela ou uma área.</span>
           </div>
-          <div className="window-grid">
-            {windows === null && <p className="muted small">Carregando janelas…</p>}
-            {windows?.map((w) => (
-              <button
-                key={w.id}
-                className="window-card"
-                onClick={() => window.zinc.beginRecording({ kind: 'window', sourceId: w.id, ...prefs })}
-              >
-                <img src={w.thumbnail} alt="" />
-                <span>
-                  {w.icon && <img className="source-icon" src={w.icon} alt="" />}
-                  {w.name}
-                </span>
-              </button>
-            ))}
+          {windows === null ? (
+            <div className="window-empty">
+              <span className="window-spinner" />
+              <span className="muted small">Carregando janelas…</span>
+            </div>
+          ) : !windows.length ? (
+            <div className="window-empty">
+              <strong>Nenhuma janela encontrada</strong>
+              <span className="muted small">Abra a janela que quer gravar e tente de novo.</span>
+              <button className="btn small" onClick={loadWindows}>Recarregar</button>
+            </div>
+          ) : (
+            <div className="window-grid">
+              {windows.map((w) => (
+                <button
+                  key={w.id}
+                  className={`window-card ${picked === w.id ? 'selected' : ''}`}
+                  onClick={() => setPicked(w.id)}
+                  onDoubleClick={() => record(w.id)}
+                >
+                  <div className="window-thumb">
+                    <img src={w.thumbnail} alt="" />
+                  </div>
+                  <div className="window-label">
+                    {w.icon ? <img className="window-icon" src={w.icon} alt="" /> : <span className="window-icon fallback" />}
+                    <span>{w.name}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="window-actions">
+            <button className="btn ghost" onClick={cancelMode}>Cancelar</button>
+            <button className="btn primary" disabled={!picked} onClick={() => picked && record(picked)}>
+              <Icon name="record" size={14} />
+              Gravar
+            </button>
           </div>
         </div>
       )}
