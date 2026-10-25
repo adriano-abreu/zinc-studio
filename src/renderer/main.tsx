@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Bar } from './Bar';
+import { Bar, Dim, Notes } from './Bar';
 import { Countdown } from './Countdown';
 import { Editor } from './Editor';
 import { Home } from './Home';
@@ -49,6 +49,10 @@ function Root() {
   switch (route) {
     case 'bar':
       return <Bar />;
+    case 'notes':
+      return <Notes />;
+    case 'dim':
+      return <Dim x={+params[0]} y={+params[1]} w={+params[2]} h={+params[3]} />;
     case 'toolbar':
       return <Toolbar />;
     case 'overlay':

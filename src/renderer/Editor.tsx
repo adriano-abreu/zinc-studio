@@ -1,71 +1,157 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { exportVideo, type ExportOptions } from './exporter';
+import { CommandPalette, ConfirmDialog, ContextMenu, type Command, type ConfirmState, type MenuItem, type MenuState } from './controls';
+import { extractDragPatches, type DragPatch } from './dragfix';
+import { DEFAULT_EXPORT, exportVideo, renderStill, type ExportOptions } from './exporter';
 import { formatTime } from './format';
 import { Icon } from './icons';
-import { autoZooms, DEFAULT_ZOOM, simulateCamera, smoothCursor } from './motion';
-import { BACKGROUNDS, drawFrame, outputSize } from './render';
-import { editedTime, keptLength, migrateEdits, segmentAt, segmentFrom, sourceTime, splitAt } from './segments';
-import { MAX_SCALE, Timeline } from './Timeline';
-import type { Edits, Project, Zoom } from './types';
+import { Inspector, type Tab } from './Inspector';
+import { loadPresets, lookOf, savePresets, startingLook } from './look';
+import { autoZooms, DEFAULT_ZOOM, finishCursor, removeShakes, simulateCamera, smoothCursor } from './motion';
+import { aspectRatio, drawFrame, layout, outputSize, type FrameInput, type Layout } from './render';
+import { editedTime, keptLength, mergeWith, migrateEdits, segmentAt, segmentFrom, segmentsAround, sourceTime, splitAt } from './segments';
+import { clicksBetween, playClick } from './sounds';
+import { StageOverlay } from './StageOverlay';
+import { MAX_SCALE, Timeline, type Selection } from './Timeline';
+import type { Edits, Look, Mask, Project, Segment, Zoom } from './types';
 
 const SKIP = 5;
+const FRAME = 1 / 60;
+const EXPORT_KEY = 'zinc.export';
 
 function defaultEdits(p: Project, duration: number): Edits {
   return {
-    segments: [{ id: crypto.randomUUID(), start: 0, end: duration }],
+    ...startingLook(),
+    segments: segmentsAround(p.pauses, duration),
     zooms: p.tracked ? autoZooms(p.clicks, duration) : [],
-    background: 'zinc',
-    customBackground: null,
-    padding: 0.07,
-    radius: 18,
-    shadow: 0.8,
-    aspect: '16:9',
-    motion: 'smooth',
-    clickRipple: true,
-    clickPunch: false,
-    cursorMotion: 'smooth',
-    cursorSize: 1,
+    masks: [],
+    music: null,
   };
 }
+
+function loadExportOptions(): ExportOptions {
+  try {
+    return { ...DEFAULT_EXPORT, ...JSON.parse(localStorage.getItem(EXPORT_KEY) ?? '{}') };
+  } catch {
+    return DEFAULT_EXPORT;
+  }
+}
+
+/** Peak level of the audio track in fixed-size buckets over the whole source. */
+async function audioPeaks(buf: ArrayBuffer, buckets = 4000): Promise<Float32Array | null> {
+  try {
+    const ctx = new OfflineAudioContext(1, 1, 8000);
+    const audio = await ctx.decodeAudioData(buf);
+    const data = audio.getChannelData(0);
+    const out = new Float32Array(buckets);
+    const per = Math.max(1, Math.floor(data.length / buckets));
+    let max = 0;
+    for (let b = 0; b < buckets; b++) {
+      let m = 0;
+      for (let i = b * per, end = Math.min(data.length, i + per); i < end; i += 4) m = Math.max(m, Math.abs(data[i]));
+      out[b] = m;
+      max = Math.max(max, m);
+    }
+    if (max < 1e-4) return null;
+    for (let b = 0; b < buckets; b++) out[b] /= max;
+    return out;
+  } catch {
+    return null; // no audio track
+  }
+}
+
+const blobUrl = (buf: ArrayBuffer, type: string) => URL.createObjectURL(new Blob([buf], { type }));
 
 export function Editor({ projectId, onClose }: { projectId: string; onClose: () => void }) {
   const [project, setProject] = useState<Project | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [webcamUrl, setWebcamUrl] = useState<string | null>(null);
+  const [musicUrl, setMusicUrl] = useState<string | null>(null);
+  const [peaks, setPeaks] = useState<Float32Array | null>(null);
   const [duration, setDuration] = useState(0);
+  const [sourceAspect, setSourceAspect] = useState(16 / 9);
   const [edits, setEdits] = useState<Edits | null>(null);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [selectedZoom, setSelectedZoom] = useState<string | null>(null);
-  const [selectedSegment, setSelectedSegment] = useState<string | null>(null);
+  const [loop, setLoop] = useState(false);
+  const [selection, setSelection] = useState<Selection>(null);
+  const [tab, setTab] = useState<Tab>('bg');
   const [tlScale, setTlScale] = useState(1);
+  const [box, setBox] = useState<Layout | null>(null);
+  const [menu, setMenu] = useState<MenuState>(null);
+  const [notice, setNotice] = useState<ConfirmState>(null);
+  const [palette, setPalette] = useState(false);
   const [exporting, setExporting] = useState<{ stage: string; progress: number } | null>(null);
-  const [exportDone, setExportDone] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; path?: string } | null>(null);
   const [showExport, setShowExport] = useState(false);
+  const [name, setName] = useState('');
+  const [dragPatches, setDragPatches] = useState<DragPatch[] | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
+  const webcamRef = useRef<HTMLVideoElement>(null);
+  const musicRef = useRef<HTMLAudioElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
+  const exportSignal = useRef({ cancelled: false });
+  const audioCtx = useRef<AudioContext | null>(null);
+  const lastClickT = useRef(0);
 
   // ---------- load ----------
   useEffect(() => {
-    let url: string | null = null;
-    window.zinc.loadProject(projectId).then(({ project, video, mime }) => {
-      url = URL.createObjectURL(new Blob([video], { type: mime }));
+    const urls: string[] = [];
+    window.zinc.loadProject(projectId).then(async ({ project, video, mime }) => {
+      const url = blobUrl(video, mime);
+      urls.push(url);
       setProject(project);
+      setName(project.name);
       setVideoUrl(url);
+      audioPeaks(video.slice(0)).then(setPeaks);
+      if (project.webcam) {
+        const cam = await window.zinc.readProjectFile(project.id, project.webcam.file).catch(() => null);
+        if (cam) {
+          const u = blobUrl(cam, 'video/webm');
+          urls.push(u);
+          setWebcamUrl(u);
+        }
+      }
     });
-    return () => {
-      if (url) URL.revokeObjectURL(url);
-    };
+    return () => urls.forEach((u) => URL.revokeObjectURL(u));
   }, [projectId]);
+
+  // Clean patches for window drags, where Windows burns its own cursor into the video.
+  useEffect(() => {
+    if (!project?.cursorHidden || project.dragsClean || !videoUrl) return setDragPatches(null);
+    let live = true;
+    extractDragPatches(videoUrl, project.clicks, project.cursor, project.crop, project.display.scaleFactor)
+      .then((p) => live && setDragPatches(p))
+      .catch(() => live && setDragPatches(null));
+    return () => {
+      live = false;
+    };
+  }, [project, videoUrl]);
 
   const onMeta = () => {
     const v = videoRef.current!;
     const d = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : project!.duration;
+    const c = project!.crop ?? { x: 0, y: 0, w: 1, h: 1 };
+    if (v.videoWidth && v.videoHeight) setSourceAspect((v.videoWidth * c.w) / (v.videoHeight * c.h));
     setDuration(d);
     setEdits((e) => e ?? (project!.edits ? migrateEdits(project!.edits, d) : defaultEdits(project!, d)));
   };
+
+  // Background music, loaded from the project folder.
+  const musicFile = edits?.music?.file;
+  useEffect(() => {
+    if (!musicFile || !project) return setMusicUrl(null);
+    let url: string | null = null;
+    window.zinc.readProjectFile(project.id, musicFile).then((buf) => {
+      url = blobUrl(buf, 'audio/*');
+      setMusicUrl(url);
+    }).catch(() => setMusicUrl(null));
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [musicFile, project]);
 
   // Undo/redo: every change to the edits is a step; changes landing in quick succession
   // (a slider drag, a handle drag) are folded into one.
@@ -96,17 +182,19 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
     h.applying = true;
     h.at = 0;
     setEdits(target);
-    setSelectedZoom(null);
-    setSelectedSegment(null);
+    setSelection(null);
     setHistoryTick((n) => n + 1);
   };
   const undo = () => travel('past');
   const redo = () => travel('future');
 
-  // Persist edits (debounced).
+  // Persist edits (debounced), and remember the look for "use the last project".
   useEffect(() => {
     if (!edits || !project) return;
-    const id = setTimeout(() => window.zinc.updateProject(project.id, { edits }), 400);
+    const id = setTimeout(() => {
+      window.zinc.updateProject(project.id, { edits });
+      savePresets({ ...loadPresets(), last: lookOf(edits) });
+    }, 400);
     return () => clearTimeout(id);
   }, [edits, project]);
 
@@ -128,94 +216,174 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
   }, [edits?.zooms, edits?.motion, edits?.clickPunch, project, duration]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The cursor the editor draws (only when the recording left the system cursor out).
+  const cursorOpts = edits && { hideIdle: edits.hideIdleCursor, idleDelay: edits.idleDelay, loop: edits.loopCursor, duration };
   const pointer = useMemo(() => {
-    if (!edits || !project?.cursorHidden || edits.cursorSize <= 0) return null;
-    return smoothCursor(project.cursor, edits.cursorMotion);
-  }, [edits?.cursorMotion, edits?.cursorSize, project]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!edits || !cursorOpts || !project?.cursorHidden || edits.cursorSize <= 0) return null;
+    const raw = edits.removeShakes ? removeShakes(project.cursor, project.clicks) : project.cursor;
+    return finishCursor(smoothCursor(raw, edits.cursorMotion), project.cursor, cursorOpts);
+  }, [edits?.cursorMotion, edits?.cursorSize, edits?.removeShakes, edits?.hideIdleCursor, edits?.idleDelay, edits?.loopCursor, project, duration]); // eslint-disable-line react-hooks/exhaustive-deps
+  const rawPointer = useMemo(() => {
+    if (!edits || !cursorOpts || !project?.cursorHidden || !edits.segments.some((s) => s.rawCursor)) return null;
+    return finishCursor(project.cursor, project.cursor, cursorOpts);
+  }, [edits?.segments, edits?.hideIdleCursor, edits?.idleDelay, edits?.loopCursor, project, duration]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---------- selection ----------
+  const zoom = selection?.kind === 'zoom' ? edits?.zooms.find((z) => z.id === selection.id) ?? null : null;
+  const segment = selection?.kind === 'segment' ? edits?.segments.find((s) => s.id === selection.id) ?? null : null;
+  const mask = selection?.kind === 'mask' ? edits?.masks.find((m) => m.id === selection.id) ?? null : null;
+  // Editing a mask or a fixed zoom focus shows the whole shot, so it can be placed.
+  const flat = !!mask || (!!zoom && !zoom.follow);
 
   // ---------- drawing ----------
+  const frameInput = useCallback(
+    (t: number): Omit<FrameInput, 'ctx' | 'W' | 'H'> | null => {
+      const video = videoRef.current;
+      if (!video || !edits || !project) return null;
+      return {
+        video,
+        t,
+        edits,
+        camera,
+        clicks: project.clicks,
+        keys: project.keys,
+        image: imageRef.current,
+        crop: project.crop,
+        pointer,
+        rawPointer,
+        webcam: webcamRef.current && project.webcam ? { video: webcamRef.current, offset: project.webcam.offset } : null,
+        flat,
+        dragPatches,
+        trackedCursor: project.cursor,
+      };
+    },
+    [edits, project, camera, pointer, rawPointer, flat, webcamUrl, dragPatches], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
   /** Draw the current video frame. Pass the frame's own timestamp when known so the
    *  camera matches exactly what the frame shows. */
-  const draw = useCallback((frameTime?: number) => {
-    const canvas = canvasRef.current;
-    const video = videoRef.current;
-    if (!canvas || !video || !edits || !project) return;
-    const ctx = canvas.getContext('2d')!;
-    drawFrame({
-      ctx,
-      W: canvas.width,
-      H: canvas.height,
-      video,
-      t: frameTime ?? video.currentTime,
-      edits,
-      camera,
-      clicks: project.clicks,
-      image: imageRef.current,
-      crop: project.crop,
-      pointer,
-    });
-  }, [edits, project, camera, pointer]);
+  const draw = useCallback(
+    (frameTime?: number) => {
+      const canvas = canvasRef.current;
+      const f = frameInput(frameTime ?? videoRef.current?.currentTime ?? 0);
+      if (!canvas || !f) return;
+      drawFrame({ ...f, ctx: canvas.getContext('2d')!, W: canvas.width, H: canvas.height });
+    },
+    [frameInput],
+  );
 
   // Fit the canvas to the stage at device resolution.
+  const ratio = edits ? aspectRatio(edits, sourceAspect) : 16 / 9;
   useEffect(() => {
     if (!edits) return;
     const stage = stageRef.current!;
     const fit = () => {
-      const { W, H } = outputSize(edits.aspect, 1000);
-      const a = W / H;
       const r = stage.getBoundingClientRect();
       let w = r.width - 48;
-      let h = w / a;
+      let h = w / ratio;
       if (h > r.height - 48) {
         h = r.height - 48;
-        w = h * a;
+        w = h * ratio;
       }
       const c = canvasRef.current!;
       c.style.width = `${w}px`;
       c.style.height = `${h}px`;
       c.width = Math.round(w * devicePixelRatio);
       c.height = Math.round(h * devicePixelRatio);
+      const v = videoRef.current;
+      const crop = project?.crop ?? { x: 0, y: 0, w: 1, h: 1 };
+      setBox(layout(w, h, edits, (v?.videoWidth || 1920) * crop.w, (v?.videoHeight || 1080) * crop.h));
       draw();
     };
     fit();
     const ro = new ResizeObserver(fit);
     ro.observe(stage);
     return () => ro.disconnect();
-  }, [edits?.aspect, draw]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ratio, edits?.padding, edits?.inset, draw]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => draw(), [draw]);
 
+  /** Keep the webcam and music in step with the main video at source time t. */
+  const syncSide = useCallback(
+    (t: number, play: boolean) => {
+      const cam = webcamRef.current;
+      if (cam && project?.webcam) {
+        const want = t - project.webcam.offset;
+        if (want < 0 || want > (cam.duration || Infinity)) cam.pause();
+        else {
+          if (Math.abs(cam.currentTime - want) > 0.15) cam.currentTime = want;
+          if (play && cam.paused) cam.play().catch(() => {});
+          if (!play && !cam.paused) cam.pause();
+        }
+      }
+      const m = musicRef.current;
+      if (m && edits?.music) {
+        const e = editedTime(edits.segments, t);
+        const want = m.duration ? e % m.duration : e;
+        m.volume = Math.min(1, edits.music.volume);
+        if (Math.abs(m.currentTime - want) > 0.25) m.currentTime = want;
+        if (play && m.paused) m.play().catch(() => {});
+        if (!play && !m.paused) m.pause();
+      }
+    },
+    [project, edits],
+  );
+
   // Playback loop: draw once per decoded video frame using that frame's media time
   // (video.currentTime follows the audio clock and drifts against the picture, which
-  // made the camera wobble relative to the cursor). Cut ranges are jumped over.
+  // made the camera wobble relative to the cursor). Cut ranges are jumped over, and
+  // each piece plays at its own speed and volume.
   useEffect(() => {
     const v = videoRef.current;
     if (!v || !playing || !edits) return;
     let id = 0;
+    lastClickT.current = v.currentTime;
     const onFrame = (_now: number, meta: VideoFrameCallbackMetadata) => {
       const t = meta.mediaTime;
       const seg = segmentFrom(edits.segments, t);
       if (!seg) {
+        if (loop) {
+          v.currentTime = edits.segments[0].start;
+          lastClickT.current = edits.segments[0].start;
+          id = v.requestVideoFrameCallback(onFrame);
+          return;
+        }
         v.pause();
         setPlaying(false);
+        syncSide(t, false);
         setTime(Math.min(t, duration));
         return;
       }
-      if (t < seg.start - 1e-3) v.currentTime = seg.start;
-      else {
+      if (t < seg.start - 1e-3) {
+        v.currentTime = seg.start;
+        lastClickT.current = seg.start;
+      } else {
+        const rate = seg.speed ?? 1;
+        if (v.playbackRate !== rate) v.playbackRate = rate;
+        v.volume = Math.min(1, edits.volume * (seg.volume ?? 1));
+        if (edits.clickSound && project && t > lastClickT.current) {
+          const ctx = (audioCtx.current ??= new AudioContext());
+          for (const _ of clicksBetween(project.clicks, lastClickT.current, t)) playClick(ctx, ctx.destination, edits.clickVolume);
+        }
+        lastClickT.current = t;
+        syncSide(t, true);
         setTime(t);
         draw(t);
       }
       id = v.requestVideoFrameCallback(onFrame);
     };
     id = v.requestVideoFrameCallback(onFrame);
-    const ended = () => setPlaying(false);
+    const ended = () => {
+      if (loop) {
+        v.currentTime = edits.segments[0].start;
+        v.play();
+      } else setPlaying(false);
+    };
     v.addEventListener('ended', ended);
     return () => {
       v.cancelVideoFrameCallback(id);
       v.removeEventListener('ended', ended);
     };
-  }, [playing, draw, edits, duration]);
+  }, [playing, draw, edits, duration, loop, syncSide, project]);
 
   const seek = useCallback(
     (t: number) => {
@@ -224,8 +392,9 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
       const clamped = Math.min(Math.max(0, t), duration);
       v.currentTime = clamped;
       setTime(clamped);
+      syncSide(clamped, !v.paused);
     },
-    [duration],
+    [duration, syncSide],
   );
 
   const togglePlay = useCallback(() => {
@@ -234,6 +403,7 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
     if (playing) {
       v.pause();
       setPlaying(false);
+      syncSide(v.currentTime, false);
     } else {
       // Start from the playhead, or from the next kept segment when it sits in a cut.
       const segs = edits.segments;
@@ -242,45 +412,17 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
       v.play();
       setPlaying(true);
     }
-  }, [playing, edits]);
-
-  // Keyboard: space = play, delete = remove selected zoom.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      // Before the input check: focus often stays on a slider after dragging it.
-      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y')) {
-        e.preventDefault();
-        if (e.key.toLowerCase() === 'y' || e.shiftKey) redo();
-        else undo();
-        return;
-      }
-      if ((e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).tagName === 'SELECT') return;
-      if (e.code === 'Space') {
-        e.preventDefault();
-        togglePlay();
-      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        e.preventDefault();
-        skip((e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? SKIP : 1));
-      } else if (e.key.toLowerCase() === 's' && !e.ctrlKey && !e.metaKey) {
-        cut();
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedZoom) {
-        setEdits((ed) => ed && { ...ed, zooms: ed.zooms.filter((z) => z.id !== selectedZoom) });
-        setSelectedZoom(null);
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedSegment) {
-        removeSegment(selectedSegment);
-      } else if ((e.key === '=' || e.key === '+' || e.key === '-') && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        setTlScale((s) => Math.min(MAX_SCALE, Math.max(1, e.key === '-' ? s / 1.5 : s * 1.5)));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
+  }, [playing, edits, syncSide]);
 
   // ---------- edits helpers ----------
   const set = <K extends keyof Edits>(k: K, v: Edits[K]) => setEdits((e) => e && { ...e, [k]: v });
+  const setLook = (patch: Partial<Look>) => setEdits((e) => e && { ...e, ...patch });
   const updateZoom = (id: string, patch: Partial<Zoom>) =>
     setEdits((e) => e && { ...e, zooms: e.zooms.map((z) => (z.id === id ? { ...z, ...patch } : z)) });
+  const updateMask = (id: string, patch: Partial<Mask>) =>
+    setEdits((e) => e && { ...e, masks: e.masks.map((m) => (m.id === id ? { ...m, ...patch } : m)) });
+  const updateSegment = (id: string, patch: Partial<Segment>) =>
+    setEdits((e) => e && { ...e, segments: e.segments.map((s) => (s.id === id ? { ...s, ...patch } : s)) });
 
   const addZoomAt = (t: number) => {
     if (!edits) return;
@@ -289,10 +431,16 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
     if (edits.zooms.some((z) => start < z.end && end > z.start)) return;
     const z: Zoom = { id: crypto.randomUUID(), start, end, scale: DEFAULT_ZOOM, follow: project!.tracked, x: 0.5, y: 0.5 };
     set('zooms', [...edits.zooms, z].sort((a, b) => a.start - b.start));
-    setSelectedZoom(z.id);
+    setSelection({ kind: 'zoom', id: z.id });
   };
 
-  const zoom = edits?.zooms.find((z) => z.id === selectedZoom) ?? null;
+  const addMaskAt = (t: number, kind: Mask['kind'] = 'blur') => {
+    if (!edits) return;
+    // Start a little early so the mask has faded in by the playhead.
+    const m: Mask = { id: crypto.randomUUID(), start: Math.max(0, t - 0.3), end: Math.min(duration, t + 3), kind, x: 0.35, y: 0.35, w: 0.3, h: 0.2, strength: kind === 'blur' ? 0.6 : 0.55 };
+    set('masks', [...edits.masks, m].sort((a, b) => a.start - b.start));
+    setSelection({ kind: 'mask', id: m.id });
+  };
 
   // Skips move through the edited video, so cut ranges are stepped over.
   const skip = (dt: number) => {
@@ -301,6 +449,8 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
     const e = Math.min(keptLength(edits.segments) - 0.01, Math.max(0, editedTime(edits.segments, v.currentTime) + dt));
     seek(sourceTime(edits.segments, e));
   };
+  const toStart = () => edits && seek(edits.segments[0].start);
+  const toEnd = () => edits && seek(edits.segments[edits.segments.length - 1].end - 0.01);
 
   /** Scissors: split the clip under the playhead. */
   const cut = () => {
@@ -309,49 +459,313 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
     const next = splitAt(edits.segments, t);
     if (!next) return;
     set('segments', next);
-    setSelectedSegment(next.find((s) => s.start === t)?.id ?? null);
-    setSelectedZoom(null);
+    const piece = next.find((s) => s.start === t);
+    setSelection(piece ? { kind: 'segment', id: piece.id } : null);
   };
 
   const removeSegment = (id: string) => {
     if (!edits || edits.segments.length < 2) return;
     const next = edits.segments.filter((s) => s.id !== id);
     set('segments', next);
-    setSelectedSegment(null);
+    setSelection(null);
     // Land the playhead on the seam where the pieces now join.
     seek(sourceTime(next, editedTime(next, videoRef.current?.currentTime ?? time)));
   };
 
+  const mergeSegment = (id: string, dir: -1 | 1) => {
+    if (!edits) return;
+    const next = mergeWith(edits.segments, id, dir);
+    if (!next) return;
+    set('segments', next);
+    const i = edits.segments.findIndex((s) => s.id === id);
+    const kept = next.find((s) => s.start <= edits.segments[i].start && s.end >= edits.segments[i].end);
+    setSelection(kept ? { kind: 'segment', id: kept.id } : null);
+  };
+
+  const resetCuts = () => {
+    if (!edits) return;
+    set('segments', [{ id: crypto.randomUUID(), start: 0, end: duration }]);
+    setSelection(null);
+  };
+
+  const duplicateZoom = (z: Zoom) => {
+    if (!edits) return;
+    const len = z.end - z.start;
+    // Right after the original, or in the first gap long enough after it.
+    let start = z.end;
+    for (const o of [...edits.zooms].sort((a, b) => a.start - b.start)) if (o.end > start && o.start < start + len) start = o.end;
+    if (start + len > duration) return setToast({ text: 'Não há espaço para duplicar este zoom.' });
+    const copy = { ...z, id: crypto.randomUUID(), start, end: start + len };
+    set('zooms', [...edits.zooms, copy].sort((a, b) => a.start - b.start));
+    setSelection({ kind: 'zoom', id: copy.id });
+  };
+
+  const splitZoom = (z: Zoom) => {
+    if (!edits) return;
+    const at = time > z.start + 0.5 && time < z.end - 0.5 ? time : (z.start + z.end) / 2;
+    if (at - z.start < 0.5 || z.end - at < 0.5) return;
+    const b = { ...z, id: crypto.randomUUID(), start: at };
+    set('zooms', edits.zooms.flatMap((o) => (o.id === z.id ? [{ ...z, end: at }, b] : [o])));
+  };
+
+  const removeZoom = (id: string) => {
+    if (!edits) return;
+    set('zooms', edits.zooms.filter((z) => z.id !== id));
+    setSelection(null);
+  };
+
+  const duplicateMask = (m: Mask) => {
+    if (!edits) return;
+    const len = m.end - m.start;
+    const start = Math.min(duration - len, m.end);
+    const copy = { ...m, id: crypto.randomUUID(), start, end: start + len, x: Math.min(1 - m.w, m.x + 0.03), y: Math.min(1 - m.h, m.y + 0.03) };
+    set('masks', [...edits.masks, copy].sort((a, b) => a.start - b.start));
+    setSelection({ kind: 'mask', id: copy.id });
+  };
+
+  const removeMask = (id: string) => {
+    if (!edits) return;
+    set('masks', edits.masks.filter((m) => m.id !== id));
+    setSelection(null);
+  };
+
+  const removeSelected = () => {
+    if (zoom) removeZoom(zoom.id);
+    else if (mask) removeMask(mask.id);
+    else if (segment) removeSegment(segment.id);
+  };
+
+  const attachMusic = async () => {
+    if (!project) return;
+    const f = await window.zinc.attachFile(project.id);
+    if (f) set('music', { file: f.file, name: f.name, volume: 0.25, fade: true });
+  };
+
+  const rename = () => {
+    if (!project) return;
+    const n = name.trim();
+    if (!n || n === project.name) return setName(project.name);
+    window.zinc.updateProject(project.id, { name: n });
+    setProject({ ...project, name: n });
+  };
+
   const canCut = !!edits && !!splitAt(edits.segments, time);
+  const safeName = (project?.name ?? 'zinc').replace(/[\\/:*?"<>|]/g, '-');
+
+  // ---------- still frames ----------
+  const still = (height = 1080) => {
+    const f = frameInput(videoRef.current?.currentTime ?? time);
+    return f ? renderStill({ ...f, flat: false }, height, sourceAspect) : null;
+  };
+  const saveFrame = async () => {
+    const png = still(loadExportOptions().height);
+    if (!png) return;
+    const path = await window.zinc.saveImage(`${safeName} ${formatTime(editedTime(edits!.segments, time)).replace(/:/g, '-')}`, png);
+    if (path) setToast({ text: 'Quadro salvo.', path });
+  };
+  const copyFrame = async () => {
+    const png = still();
+    if (!png) return;
+    await window.zinc.copyImage(png);
+    setToast({ text: 'Quadro copiado para a área de transferência.' });
+  };
 
   async function runExport(opts: ExportOptions) {
     if (!project || !edits || !videoUrl) return;
-    const out = await window.zinc.chooseExport(project.name.replace(/[\\/:*?"<>|]/g, '-'), opts.format);
+    try {
+      localStorage.setItem(EXPORT_KEY, JSON.stringify(opts));
+    } catch {
+      /* storage unavailable */
+    }
+    const out = await window.zinc.chooseExport(safeName, opts.format);
     if (!out) return;
     setShowExport(false);
     videoRef.current?.pause();
     setPlaying(false);
-    setExportDone(null);
+    syncSide(time, false);
+    setToast(null);
+    exportSignal.current = { cancelled: false };
     try {
       const path = await exportVideo({
+        projectId: project.id,
         videoUrl,
+        webcamUrl: edits.camera.visible ? webcamUrl : null,
+        webcamOffset: project.webcam?.offset ?? 0,
         out,
         opts,
         edits,
         camera,
         clicks: project.clicks,
+        keys: project.keys ?? [],
         image: imageRef.current,
         crop: project.crop ?? null,
         pointer,
+        rawPointer,
+        dragPatches,
+        trackedCursor: project.cursor,
+        sourceAspect,
         onProgress: (stage, progress) => setExporting({ stage, progress }),
+        signal: exportSignal.current,
       });
-      setExportDone(path);
+      setToast(path ? { text: 'Exportado.', path } : { text: 'Exportação cancelada.' });
     } catch (err) {
-      alert(`Falha ao exportar: ${err instanceof Error ? err.message : err}`);
+      setNotice({ title: 'Falha ao exportar', message: err instanceof Error ? err.message : String(err) });
     } finally {
       setExporting(null);
     }
   }
+
+  // ---------- menus ----------
+  const itemMenu = (sel: NonNullable<Selection>): MenuItem[] => {
+    if (!edits) return [];
+    if (sel.kind === 'zoom') {
+      const z = edits.zooms.find((o) => o.id === sel.id);
+      if (!z) return [];
+      return [
+        { label: z.kind === 'loupe' ? 'Mudar para zoom de câmera' : 'Mudar para lupa', onClick: () => updateZoom(z.id, { kind: z.kind === 'loupe' ? 'camera' : 'loupe' }) },
+        { label: z.instant ? 'Animar entrada e saída' : 'Sem animação', onClick: () => updateZoom(z.id, { instant: !z.instant }) },
+        ...(project?.tracked ? [{ label: z.follow ? 'Fixar num ponto' : 'Seguir o mouse', onClick: () => updateZoom(z.id, { follow: !z.follow }) }] : []),
+        { label: z.disabled ? 'Ativar' : 'Desativar', onClick: () => updateZoom(z.id, { disabled: !z.disabled }) },
+        'sep',
+        { label: 'Usar esta intensidade em todos', onClick: () => set('zooms', edits.zooms.map((o) => ({ ...o, scale: z.scale }))) },
+        { label: 'Duplicar', onClick: () => duplicateZoom(z) },
+        { label: 'Dividir no cursor', onClick: () => splitZoom(z) },
+        'sep',
+        { label: 'Remover', danger: true, hint: 'Del', onClick: () => removeZoom(z.id) },
+      ];
+    }
+    if (sel.kind === 'mask') {
+      const m = edits.masks.find((o) => o.id === sel.id);
+      if (!m) return [];
+      return [
+        { label: m.kind === 'blur' ? 'Mudar para destaque' : 'Mudar para desfoque', onClick: () => updateMask(m.id, { kind: m.kind === 'blur' ? 'highlight' : 'blur' }) },
+        { label: m.disabled ? 'Ativar' : 'Desativar', onClick: () => updateMask(m.id, { disabled: !m.disabled }) },
+        { label: 'Duplicar', onClick: () => duplicateMask(m) },
+        'sep',
+        { label: 'Remover', danger: true, hint: 'Del', onClick: () => removeMask(m.id) },
+      ];
+    }
+    const i = edits.segments.findIndex((s) => s.id === sel.id);
+    const s = edits.segments[i];
+    if (!s) return [];
+    return [
+      ...[1, 1.5, 2, 4].map((sp) => ({ label: `Velocidade ${sp}×`, onClick: () => updateSegment(s.id, { speed: sp }) })),
+      'sep' as const,
+      { label: (s.volume ?? 1) === 0 ? 'Ativar som' : 'Silenciar', onClick: () => updateSegment(s.id, { volume: (s.volume ?? 1) === 0 ? 1 : 0 }) },
+      ...(project?.cursorHidden ? [{ label: s.hideCursor ? 'Mostrar cursor' : 'Esconder cursor', onClick: () => updateSegment(s.id, { hideCursor: !s.hideCursor }) }] : []),
+      'sep' as const,
+      { label: 'Juntar com anterior', disabled: i === 0, onClick: () => mergeSegment(s.id, -1) },
+      { label: 'Juntar com próximo', disabled: i === edits.segments.length - 1, onClick: () => mergeSegment(s.id, 1) },
+      'sep' as const,
+      { label: 'Excluir trecho', danger: true, hint: 'Del', disabled: edits.segments.length < 2, onClick: () => removeSegment(s.id) },
+    ];
+  };
+
+  const projectMenu = (x: number, y: number) =>
+    setMenu({
+      x,
+      y,
+      items: [
+        { label: 'Paleta de comandos', hint: 'Ctrl+K', onClick: () => setPalette(true) },
+        'sep',
+        { label: 'Salvar quadro atual como imagem', onClick: saveFrame },
+        { label: 'Copiar quadro atual', hint: 'Ctrl+Shift+C', onClick: copyFrame },
+        'sep',
+        { label: 'Duplicar projeto', onClick: () => project && window.zinc.duplicateProject(project.id).then(() => setToast({ text: 'Projeto duplicado.' })) },
+        { label: 'Mostrar pasta do projeto', onClick: () => project && window.zinc.showProjectFolder(project.id) },
+        'sep',
+        { label: 'Restaurar cortes', onClick: resetCuts },
+      ],
+    });
+
+  const commands: Command[] = !edits
+    ? []
+    : [
+        { id: 'play', group: 'Reprodução', label: playing ? 'Pausar' : 'Reproduzir', hint: 'Espaço', run: togglePlay },
+        { id: 'loop', group: 'Reprodução', label: loop ? 'Desligar repetição' : 'Repetir reprodução', hint: 'L', run: () => setLoop((l) => !l) },
+        { id: 'start', group: 'Reprodução', label: 'Ir para o início', hint: 'Home', run: toStart },
+        { id: 'end', group: 'Reprodução', label: 'Ir para o fim', hint: 'End', run: toEnd },
+        { id: 'cut', group: 'Editar', label: 'Cortar no cursor', hint: 'S', run: cut },
+        { id: 'zoom', group: 'Editar', label: 'Adicionar zoom aqui', hint: 'Z', run: () => addZoomAt(time) },
+        { id: 'mask', group: 'Editar', label: 'Adicionar máscara de desfoque', hint: 'M', run: () => addMaskAt(time, 'blur') },
+        { id: 'highlight', group: 'Editar', label: 'Adicionar destaque', run: () => addMaskAt(time, 'highlight') },
+        ...(project?.tracked ? [{ id: 'auto', group: 'Editar', label: 'Gerar zooms pelos cliques', run: () => set('zooms', autoZooms(project.clicks, duration)) }] : []),
+        { id: 'zoff', group: 'Editar', label: 'Remover todos os zooms', run: () => set('zooms', []) },
+        { id: 'reset', group: 'Editar', label: 'Restaurar cortes', run: resetCuts },
+        { id: 'undo', group: 'Editar', label: 'Desfazer', hint: 'Ctrl+Z', run: undo },
+        { id: 'redo', group: 'Editar', label: 'Refazer', hint: 'Ctrl+Y', run: redo },
+        { id: 'music', group: 'Áudio', label: 'Adicionar música de fundo', run: attachMusic },
+        { id: 'keys', group: 'Visual', label: edits.showKeys ? 'Esconder atalhos de teclado' : 'Mostrar atalhos de teclado', run: () => setLook({ showKeys: !edits.showKeys }) },
+        { id: 'blur', group: 'Visual', label: edits.motionBlur ? 'Desligar desfoque de movimento' : 'Ligar desfoque de movimento', run: () => setLook({ motionBlur: !edits.motionBlur }) },
+        ...(['bg', 'frame', 'cursor', 'motion', 'audio', 'keys', 'color', 'presets'] as Tab[]).map((t) => ({
+          id: `tab-${t}`,
+          group: 'Painel',
+          label: { bg: 'Fundo', frame: 'Moldura', cursor: 'Cursor', motion: 'Zoom e movimento', webcam: 'Câmera', audio: 'Áudio', keys: 'Atalhos de teclado', color: 'Cor', presets: 'Predefinições' }[t],
+          run: () => {
+            setSelection(null);
+            setTab(t);
+          },
+        })),
+        { id: 'export', group: 'Exportar', label: 'Exportar vídeo…', hint: 'Ctrl+E', run: () => setShowExport(true) },
+        { id: 'png', group: 'Exportar', label: 'Salvar quadro atual como imagem', run: saveFrame },
+        { id: 'copy', group: 'Exportar', label: 'Copiar quadro atual', hint: 'Ctrl+Shift+C', run: copyFrame },
+        { id: 'dup', group: 'Projeto', label: 'Duplicar projeto', run: () => project && window.zinc.duplicateProject(project.id).then(() => setToast({ text: 'Projeto duplicado.' })) },
+        { id: 'folder', group: 'Projeto', label: 'Mostrar pasta do projeto', run: () => project && window.zinc.showProjectFolder(project.id) },
+        { id: 'close', group: 'Projeto', label: 'Voltar aos projetos', run: onClose },
+      ];
+
+  // ---------- keyboard ----------
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const ctrl = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+      // Before the input check: focus often stays on a slider after dragging it.
+      if (ctrl && (k === 'z' || k === 'y')) {
+        e.preventDefault();
+        if (k === 'y' || e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (ctrl && k === 'k') {
+        e.preventDefault();
+        setPalette((p) => !p);
+        return;
+      }
+      if (palette || showExport || exporting) return;
+      const tag = (e.target as HTMLElement).tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT' || (tag === 'INPUT' && (e.target as HTMLInputElement).type !== 'range' && (e.target as HTMLInputElement).type !== 'checkbox')) return;
+      if (ctrl && k === 'e') {
+        e.preventDefault();
+        setShowExport(true);
+      } else if (ctrl && e.shiftKey && k === 'c') {
+        e.preventDefault();
+        copyFrame();
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        skip((e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? SKIP : 1));
+      } else if (e.key === ',' || e.key === '.') {
+        seek((videoRef.current?.currentTime ?? time) + (e.key === ',' ? -FRAME : FRAME));
+      } else if (e.key === 'Home') toStart();
+      else if (e.key === 'End') toEnd();
+      else if (k === 's' && !ctrl) cut();
+      else if (k === 'z' && !ctrl) addZoomAt(time);
+      else if (k === 'm' && !ctrl) addMaskAt(time);
+      else if (k === 'l' && !ctrl) setLoop((l) => !l);
+      else if (e.key === 'Escape') setSelection(null);
+      else if (e.key === 'Delete' || e.key === 'Backspace') removeSelected();
+      else if ((e.key === '=' || e.key === '+' || e.key === '-') && ctrl) {
+        e.preventDefault();
+        setTlScale((s) => Math.min(MAX_SCALE, Math.max(1, e.key === '-' ? s / 1.5 : s * 1.5)));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const segIndex = segment && edits ? edits.segments.findIndex((s) => s.id === segment.id) : -1;
 
   return (
     <div className="editor">
@@ -359,15 +773,47 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
         <button className="btn ghost" onClick={onClose}>
           <Icon name="back" /> Projetos
         </button>
-        <div className="title-center">{project?.name}</div>
+        <div className="title-center">
+          <input
+            className="title-input"
+            value={name}
+            title="Renomear projeto"
+            onChange={(e) => setName(e.target.value)}
+            onBlur={rename}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+              if (e.key === 'Escape') {
+                setName(project?.name ?? '');
+                (e.target as HTMLInputElement).blur();
+              }
+            }}
+          />
+        </div>
+        <button className="icon-btn" title="Paleta de comandos (Ctrl+K)" onClick={() => setPalette(true)}>
+          <Icon name="command" />
+        </button>
+        <button className="icon-btn" title="Mais opções" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); projectMenu(r.left, r.bottom + 4); }}>
+          <Icon name="more" />
+        </button>
         <button className="btn primary" disabled={!edits} onClick={() => setShowExport(true)}>
           <Icon name="export" /> Exportar
         </button>
       </header>
 
       <div className="editor-body">
-        <div className="stage" ref={stageRef}>
-          <canvas ref={canvasRef} onClick={togglePlay} />
+        <div className="stage" ref={stageRef} onContextMenu={(e) => { e.preventDefault(); projectMenu(e.clientX, e.clientY); }}>
+          <div className="canvas-wrap">
+            <canvas ref={canvasRef} onClick={flat ? undefined : togglePlay} />
+            {box && flat && edits && (
+              <StageOverlay
+                box={box}
+                mask={mask}
+                zoom={zoom}
+                onMask={(p) => mask && updateMask(mask.id, p)}
+                onZoom={(p) => zoom && updateZoom(zoom.id, p)}
+              />
+            )}
+          </div>
           {videoUrl && (
             <video
               ref={videoRef}
@@ -379,106 +825,45 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
               playsInline
             />
           )}
+          {webcamUrl && <video ref={webcamRef} src={webcamUrl} className="hidden-video" muted playsInline onSeeked={() => draw()} onLoadedData={() => draw()} />}
+          {musicUrl && <audio ref={musicRef} src={musicUrl} loop />}
         </div>
 
-        {edits && (
-          <aside className="inspector">
-            <Section title="Fundo">
-              <div className="swatches">
-                {BACKGROUNDS.map((b) => (
-                  <button
-                    key={b.id}
-                    title={b.label}
-                    className={`swatch ${edits.background === b.id ? 'on' : ''}`}
-                    style={{ background: b.css }}
-                    onClick={() => set('background', b.id)}
-                  />
-                ))}
-                <label className={`swatch upload ${edits.background === 'custom' ? 'on' : ''}`} title="Imagem própria"
-                  style={edits.customBackground ? { backgroundImage: `url(${edits.customBackground})` } : undefined}>
-                  {!edits.customBackground && <Icon name="image" />}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    hidden
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (!f) return;
-                      const r = new FileReader();
-                      r.onload = () => setEdits((ed) => ed && { ...ed, background: 'custom', customBackground: r.result as string });
-                      r.readAsDataURL(f);
-                    }}
-                  />
-                </label>
-              </div>
-            </Section>
-
-            <Section title="Moldura">
-              <Slider label="Margem" value={edits.padding} min={0} max={0.2} step={0.005} onChange={(v) => set('padding', v)} format={(v) => `${Math.round(v * 500)}`} />
-              <Slider label="Cantos" value={edits.radius} min={0} max={48} step={1} onChange={(v) => set('radius', v)} format={(v) => `${v}`} />
-              <Slider label="Sombra" value={edits.shadow} min={0} max={1} step={0.05} onChange={(v) => set('shadow', v)} format={(v) => `${Math.round(v * 100)}%`} />
-              <div className="row">
-                <span className="label">Proporção</span>
-                <div className="segmented small">
-                  {(['16:9', '4:3', '1:1', '9:16'] as const).map((a) => (
-                    <button key={a} className={edits.aspect === a ? 'on' : ''} onClick={() => set('aspect', a)}>{a}</button>
-                  ))}
-                </div>
-              </div>
-            </Section>
-
-            {project?.cursorHidden && (
-              <Section title="Cursor">
-                <div className="row">
-                  <span className="label">Animação</span>
-                  <div className="segmented small">
-                    {([['smooth', 'Suave'], ['medium', 'Médio'], ['rapid', 'Rápido'], ['none', 'Nenhum']] as const).map(([k, l]) => (
-                      <button key={k} className={edits.cursorMotion === k ? 'on' : ''} onClick={() => set('cursorMotion', k)}>{l}</button>
-                    ))}
-                  </div>
-                </div>
-                <Slider label="Tamanho" value={edits.cursorSize} min={0} max={3} step={0.05} onChange={(v) => set('cursorSize', v)} format={(v) => (v ? `${v.toFixed(1)}×` : 'oculto')} />
-              </Section>
-            )}
-
-            <Section title="Movimento">
-              <div className="row">
-                <span className="label">Câmera</span>
-                <div className="segmented small">
-                  {([['slow', 'Lenta'], ['smooth', 'Suave'], ['snappy', 'Focada']] as const).map(([k, l]) => (
-                    <button key={k} className={edits.motion === k ? 'on' : ''} onClick={() => set('motion', k)}>{l}</button>
-                  ))}
-                </div>
-              </div>
-              <Toggle label="Onda nos cliques" checked={edits.clickRipple} onChange={(v) => set('clickRipple', v)} />
-              <Toggle label="Pulso de zoom no clique" checked={edits.clickPunch} onChange={(v) => set('clickPunch', v)} />
-              {project?.tracked && (
-                <button className="btn subtle full" onClick={() => set('zooms', autoZooms(project.clicks, duration))}>
-                  <Icon name="sparkle" /> Gerar zooms pelos cliques
-                </button>
-              )}
-            </Section>
-
-            <Section title="Zoom selecionado">
-              {zoom ? (
-                <>
-                  <Slider label="Intensidade" value={zoom.scale} min={1.1} max={3.5} step={0.05} onChange={(v) => updateZoom(zoom.id, { scale: v })} format={(v) => `${v.toFixed(2)}×`} />
-                  {project?.tracked && <Toggle label="Seguir o mouse" checked={zoom.follow} onChange={(v) => updateZoom(zoom.id, { follow: v })} />}
-                  {!zoom.follow && (
-                    <>
-                      <Slider label="Foco X" value={zoom.x} min={0} max={1} step={0.01} onChange={(v) => updateZoom(zoom.id, { x: v })} format={(v) => `${Math.round(v * 100)}%`} />
-                      <Slider label="Foco Y" value={zoom.y} min={0} max={1} step={0.01} onChange={(v) => updateZoom(zoom.id, { y: v })} format={(v) => `${Math.round(v * 100)}%`} />
-                    </>
-                  )}
-                  <button className="btn subtle full danger" onClick={() => { set('zooms', edits.zooms.filter((z) => z.id !== zoom.id)); setSelectedZoom(null); }}>
-                    <Icon name="trash" /> Remover zoom
-                  </button>
-                </>
-              ) : (
-                <p className="muted small">Clique num bloco de zoom na timeline. Dê dois cliques na faixa de zoom para criar um novo.</p>
-              )}
-            </Section>
-          </aside>
+        {edits && project && (
+          <Inspector
+            tab={tab}
+            onTab={setTab}
+            edits={edits}
+            project={project}
+            set={set}
+            setLook={setLook}
+            onAutoZooms={() => set('zooms', autoZooms(project.clicks, duration))}
+            onAttachMusic={attachMusic}
+            zoom={zoom}
+            segment={segment}
+            mask={mask}
+            onCloseSelection={() => setSelection(null)}
+            zoomActions={{
+              update: (p) => zoom && updateZoom(zoom.id, p),
+              applyAll: () => zoom && set('zooms', edits.zooms.map((o) => ({ ...o, scale: zoom.scale }))),
+              duplicate: () => zoom && duplicateZoom(zoom),
+              split: () => zoom && splitZoom(zoom),
+              remove: () => zoom && removeZoom(zoom.id),
+            }}
+            segmentActions={{
+              update: (p) => segment && updateSegment(segment.id, p),
+              speedAll: () => segment && set('segments', edits.segments.map((s) => ({ ...s, speed: segment.speed ?? 1 }))),
+              merge: (dir) => segment && mergeSegment(segment.id, dir),
+              remove: () => segment && removeSegment(segment.id),
+              canMerge: [segIndex > 0, segIndex >= 0 && segIndex < edits.segments.length - 1],
+              canRemove: edits.segments.length > 1,
+            }}
+            maskActions={{
+              update: (p) => mask && updateMask(mask.id, p),
+              duplicate: () => mask && duplicateMask(mask),
+              remove: () => mask && removeMask(mask.id),
+            }}
+          />
         )}
       </div>
 
@@ -495,6 +880,9 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
               <button className="icon-btn" onClick={() => skip(SKIP)} title={`Avançar ${SKIP}s (Shift+→)`}>
                 <Icon name="skip-fwd" size={15} />
               </button>
+              <button className={`icon-btn ${loop ? 'on' : ''}`} onClick={() => setLoop((l) => !l)} title="Repetir reprodução (L)">
+                <Icon name="loop" size={15} />
+              </button>
             </div>
             <span className="time">
               {formatTime(editedTime(edits.segments, time), true)} <span className="muted">/ {formatTime(keptLength(edits.segments), true)}</span>
@@ -509,13 +897,14 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
             <button className="icon-btn" onClick={cut} disabled={!canCut} title="Cortar no cursor (S)">
               <Icon name="scissors" />
             </button>
-            {selectedSegment && edits.segments.length > 1 && (
-              <button className="btn ghost small danger" onClick={() => removeSegment(selectedSegment)} title="Excluir trecho (Delete)">
-                <Icon name="trash" /> Excluir trecho
-              </button>
-            )}
-            <button className="btn ghost small" onClick={() => addZoomAt(time)}>
-              <Icon name="zoom" /> Zoom aqui
+            <button className="btn ghost small" onClick={() => addZoomAt(time)} title="Adicionar zoom (Z)">
+              <Icon name="zoom" /> Zoom
+            </button>
+            <button className="btn ghost small" onClick={() => addMaskAt(time)} title="Adicionar máscara (M)">
+              <Icon name="mask" /> Máscara
+            </button>
+            <button className="icon-btn" onClick={copyFrame} title="Copiar quadro atual (Ctrl+Shift+C)">
+              <Icon name="frame" />
             </button>
             <span className="transport-fill" />
             <label className="tl-zoom" title="Zoom da timeline (Ctrl + roda do mouse)">
@@ -538,20 +927,40 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
             scale={tlScale}
             edits={edits}
             clicks={project?.clicks ?? []}
-            selectedZoom={selectedZoom}
-            selectedSegment={selectedSegment}
+            peaks={peaks}
+            selection={selection}
             onScale={setTlScale}
             onSeek={seek}
             onSegments={(segments) => set('segments', segments)}
-            onSelectSegment={setSelectedSegment}
             onZooms={(zooms) => set('zooms', zooms)}
-            onSelectZoom={setSelectedZoom}
+            onMasks={(masks) => set('masks', masks)}
+            onSelect={setSelection}
             onAddZoom={addZoomAt}
+            onAddMask={(t) => addMaskAt(t)}
+            onContext={(sel, x, y) => {
+              setSelection(sel);
+              setMenu({ x, y, items: itemMenu(sel) });
+            }}
           />
         </footer>
       )}
 
-      {showExport && <ExportDialog onCancel={() => setShowExport(false)} onExport={runExport} />}
+      <ContextMenu menu={menu} onClose={() => setMenu(null)} />
+      {palette && <CommandPalette commands={commands} onClose={() => setPalette(false)} />}
+      <ConfirmDialog confirm={notice} onClose={() => setNotice(null)} />
+
+      {showExport && edits && (
+        <ExportDialog
+          ratio={ratio}
+          length={keptLength(edits.segments)}
+          onCancel={() => setShowExport(false)}
+          onExport={runExport}
+          onFrame={() => {
+            setShowExport(false);
+            saveFrame();
+          }}
+        />
+      )}
 
       {exporting && (
         <div className="overlay">
@@ -559,63 +968,31 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
             <strong>{exporting.stage}</strong>
             <div className="progress"><div style={{ width: `${Math.round(exporting.progress * 100)}%` }} /></div>
             <span className="muted">{Math.round(exporting.progress * 100)}%</span>
+            <button className="btn ghost small" onClick={() => (exportSignal.current.cancelled = true)}>Cancelar</button>
           </div>
         </div>
       )}
 
-      {exportDone && (
+      {toast && (
         <div className="toast">
-          Exportado.
-          <button className="btn ghost small" onClick={() => window.zinc.reveal(exportDone)}>
-            <Icon name="folder" /> Mostrar na pasta
-          </button>
-          <button className="icon-btn" onClick={() => setExportDone(null)}>×</button>
+          {toast.text}
+          {toast.path && (
+            <button className="btn ghost small" onClick={() => window.zinc.reveal(toast.path!)}>
+              <Icon name="folder" /> Mostrar na pasta
+            </button>
+          )}
+          <button className="icon-btn" onClick={() => setToast(null)}>×</button>
         </div>
       )}
     </div>
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <section className="section">
-      <h3>{title}</h3>
-      {children}
-    </section>
-  );
-}
-
-function Slider(props: { label: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void; format: (v: number) => string }) {
-  const pct = ((props.value - props.min) / (props.max - props.min)) * 100;
-  return (
-    <label className="slider">
-      <span className="label">{props.label}</span>
-      <input
-        type="range"
-        min={props.min}
-        max={props.max}
-        step={props.step}
-        value={props.value}
-        style={{ '--pct': `${pct}%` } as React.CSSProperties}
-        onChange={(e) => props.onChange(+e.target.value)}
-      />
-      <span className="value">{props.format(props.value)}</span>
-    </label>
-  );
-}
-
-function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
-  return (
-    <label className="toggle row">
-      <span className="label">{label}</span>
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
-      <span className="switch" />
-    </label>
-  );
-}
-
-function ExportDialog({ onCancel, onExport }: { onCancel: () => void; onExport: (o: ExportOptions) => void }) {
-  const [opts, setOpts] = useState<ExportOptions>({ format: 'mp4', height: 1080, fps: 60 });
+function ExportDialog({ ratio, length, onCancel, onExport, onFrame }: { ratio: number; length: number; onCancel: () => void; onExport: (o: ExportOptions) => void; onFrame: () => void }) {
+  const [opts, setOpts] = useState<ExportOptions>(loadExportOptions);
+  const set = (p: Partial<ExportOptions>) => setOpts((o) => ({ ...o, ...p }));
+  const gif = opts.format === 'gif';
+  const { W, H } = outputSize(ratio, opts.height);
   return (
     <div className="overlay" onClick={onCancel}>
       <div className="dialog" onClick={(e) => e.stopPropagation()}>
@@ -623,29 +1000,55 @@ function ExportDialog({ onCancel, onExport }: { onCancel: () => void; onExport: 
         <div className="row">
           <span className="label">Formato</span>
           <div className="segmented small">
-            {(['mp4', 'gif'] as const).map((f) => (
-              <button key={f} className={opts.format === f ? 'on' : ''} onClick={() => setOpts({ ...opts, format: f })}>{f.toUpperCase()}</button>
+            {([['mp4', 'MP4'], ['hevc', 'MP4 (HEVC)'], ['gif', 'GIF']] as const).map(([f, l]) => (
+              <button key={f} className={opts.format === f ? 'on' : ''} onClick={() => set({ format: f })}>{l}</button>
             ))}
           </div>
         </div>
         <div className="row">
-          <span className="label">Resolução</span>
+          <span className="label">Qualidade</span>
           <div className="segmented small">
-            {[720, 1080, 1440, 2160].map((h) => (
-              <button key={h} className={opts.height === h ? 'on' : ''} onClick={() => setOpts({ ...opts, height: h })}>{h === 2160 ? '4K' : `${h}p`}</button>
+            {([['studio', 'Estúdio'], ['social', 'Redes sociais'], ['web', 'Web']] as const).map(([q, l]) => (
+              <button key={q} className={opts.quality === q ? 'on' : ''} onClick={() => set({ quality: q })}>{l}</button>
             ))}
           </div>
         </div>
-        <div className="row">
-          <span className="label">Quadros</span>
-          <div className="segmented small">
-            {[30, 60].map((f) => (
-              <button key={f} className={opts.fps === f ? 'on' : ''} onClick={() => setOpts({ ...opts, fps: f })}>{f} fps</button>
-            ))}
-          </div>
-        </div>
-        <p className="muted small">A renderização acontece em tempo real, então leva o mesmo tempo que o vídeo.</p>
+        {!gif && (
+          <>
+            <div className="row">
+              <span className="label">Resolução</span>
+              <div className="segmented small">
+                {[720, 1080, 1440, 2160].map((h) => (
+                  <button key={h} className={opts.height === h ? 'on' : ''} onClick={() => set({ height: h })}>{h === 2160 ? '4K' : `${h}p`}</button>
+                ))}
+              </div>
+            </div>
+            <div className="row">
+              <span className="label">Quadros</span>
+              <div className="segmented small">
+                {[24, 30, 60].map((f) => (
+                  <button key={f} className={opts.fps === f ? 'on' : ''} onClick={() => set({ fps: f })}>{f} fps</button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+        {gif && (
+          <label className="toggle row">
+            <span className="label">Repetir em loop</span>
+            <input type="checkbox" checked={opts.gifLoop} onChange={(e) => set({ gifLoop: e.target.checked })} />
+            <span className="switch" />
+          </label>
+        )}
+        <p className="muted small">
+          {gif
+            ? `GIF de ${formatTime(length)}; resolução e quadros seguem a qualidade escolhida.`
+            : `${W}×${H}, ${formatTime(length)}. ${opts.format === 'hevc' ? 'HEVC gera arquivos menores, mas nem todo programa abre. ' : ''}`}
+          {' '}A renderização acontece em tempo real, então leva o mesmo tempo que o vídeo.
+        </p>
         <div className="dialog-actions">
+          <button className="btn ghost" onClick={onFrame}><Icon name="frame" /> Só o quadro atual</button>
+          <span className="transport-fill" />
           <button className="btn ghost" onClick={onCancel}>Cancelar</button>
           <button className="btn primary" onClick={() => onExport(opts)}><Icon name="export" /> Exportar</button>
         </div>

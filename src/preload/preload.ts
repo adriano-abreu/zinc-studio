@@ -24,23 +24,33 @@ contextBridge.exposeInMainWorld('zinc', {
   recordingFinished: () => ipcRenderer.invoke('recording:finished'),
   requestStop: () => ipcRenderer.send('recording:request-stop'),
   requestCancel: () => ipcRenderer.send('recording:request-cancel'),
+  requestRestart: () => ipcRenderer.send('recording:request-restart'),
+  setPaused: (paused: boolean) => ipcRenderer.send('recording:pause', paused),
   onStop: (fn: () => void) => on('recording:stop', fn),
   onCancel: (fn: () => void) => on('recording:cancel', fn),
+  toggleNotes: () => ipcRenderer.invoke('notes:toggle'),
 
   nativeStart: (displayId: string, crop: unknown) => ipcRenderer.invoke('native:start', displayId, crop),
   nativeStop: () => ipcRenderer.invoke('native:stop'),
   nativeDiscard: () => ipcRenderer.invoke('native:discard'),
-  nativeSave: (audio: ArrayBuffer | null, audioOffset: number, meta: unknown) =>
-    ipcRenderer.invoke('native:save', audio, audioOffset, meta),
+  nativeSave: (audio: ArrayBuffer | null, audioOffset: number, meta: unknown, webcam: ArrayBuffer | null) =>
+    ipcRenderer.invoke('native:save', audio, audioOffset, meta, webcam),
 
-  saveProject: (webm: ArrayBuffer, meta: unknown) => ipcRenderer.invoke('project:save', webm, meta),
+  saveProject: (webm: ArrayBuffer, meta: unknown, webcam: ArrayBuffer | null) => ipcRenderer.invoke('project:save', webm, meta, webcam),
+  importVideo: () => ipcRenderer.invoke('project:import'),
   listProjects: () => ipcRenderer.invoke('project:list'),
   loadProject: (id: string) => ipcRenderer.invoke('project:load', id),
+  readProjectFile: (id: string, name: string) => ipcRenderer.invoke('project:read-file', id, name),
+  attachFile: (id: string) => ipcRenderer.invoke('project:attach', id),
   updateProject: (id: string, patch: unknown) => ipcRenderer.invoke('project:update', id, patch),
+  duplicateProject: (id: string) => ipcRenderer.invoke('project:duplicate', id),
   deleteProject: (id: string) => ipcRenderer.invoke('project:delete', id),
+  showProjectFolder: (id: string) => ipcRenderer.invoke('project:folder', id),
 
-  chooseExport: (name: string, format: 'mp4' | 'gif') => ipcRenderer.invoke('export:choose', name, format),
-  encodeExport: (webm: ArrayBuffer, out: string, opts: unknown) => ipcRenderer.invoke('export:encode', webm, out, opts),
+  chooseExport: (name: string, format: string) => ipcRenderer.invoke('export:choose', name, format),
+  encodeExport: (webm: ArrayBuffer, out: string, projectId: string, opts: unknown) => ipcRenderer.invoke('export:encode', webm, out, projectId, opts),
   onExportProgress: (fn: (p: number) => void) => on('export:progress', fn),
+  saveImage: (name: string, dataUrl: string) => ipcRenderer.invoke('image:save', name, dataUrl),
+  copyImage: (dataUrl: string) => ipcRenderer.invoke('image:copy', dataUrl),
   reveal: (p: string) => ipcRenderer.invoke('shell:reveal', p),
 });

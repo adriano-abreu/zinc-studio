@@ -52,6 +52,40 @@ async function openAudio(cfg: RecordStart) {
   return { stream: dest.stream, close };
 }
 
+/** The webcam, recorded on its own next to the screen; null when none was chosen. */
+async function openWebcam(cameraId: string) {
+  if (!cameraId) return null;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { deviceId: { exact: cameraId }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+    });
+    const chunks: Blob[] = [];
+    const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm';
+    const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4_000_000 });
+    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    const started = new Promise<number>((resolve) => (rec.onstart = () => resolve(Date.now())));
+    const stopped = new Promise<void>((resolve) => (rec.onstop = () => resolve()));
+    rec.start(1000);
+    const startedAt = await started;
+    return {
+      startedAt,
+      /** Stop and return the recording, or null when discarding. */
+      async finish(keep: boolean) {
+        if (rec.state !== 'inactive') rec.stop();
+        await stopped;
+        stream.getTracks().forEach((t) => t.stop());
+        return keep && chunks.length ? new Blob(chunks, { type: 'video/webm' }).arrayBuffer() : null;
+      },
+    };
+  } catch (err) {
+    console.error('webcam indisponível', err);
+    return null;
+  }
+}
+
+const webcamMeta = (cam: { startedAt: number } | null, videoStartedAt: number) =>
+  cam ? { webcam: { file: 'webcam.webm', offset: (cam.startedAt - videoStartedAt) / 1000 } } : {};
+
 /**
  * Screen and area recordings: ffmpeg grabs the video without the system cursor (the
  * editor draws a smoothed one), while audio is recorded here and muxed in afterwards.
@@ -64,6 +98,7 @@ async function recordNative(cfg: RecordStart): Promise<Project | null | undefine
     audio?.close();
     return undefined;
   }
+  const cam = await openWebcam(cfg.cameraId);
 
   const chunks: Blob[] = [];
   let audioStartedAt = native.startedAt;
@@ -95,28 +130,37 @@ async function recordNative(cfg: RecordStart): Promise<Project | null | undefine
   });
 
   const duration = (Date.now() - native.startedAt) / 1000;
+  // ffmpeg must stop grabbing before recordingFinished brings the main window back,
+  // or the editor opening ends up in the last frames of the video.
+  const grabStopped = cancelled ? window.zinc.nativeDiscard() : window.zinc.nativeStop();
   if (rec && rec.state !== 'inactive') rec.stop();
   await recStopped;
   audio?.close();
+  const webcam = (await cam?.finish(!cancelled)) ?? null;
+  await grabStopped;
   const tracking = await window.zinc.recordingFinished();
-  if (cancelled) {
-    await window.zinc.nativeDiscard();
-    return null;
-  }
-  await window.zinc.nativeStop();
+  if (cancelled) return null;
 
   const audioBuf = chunks.length ? await new Blob(chunks, { type: 'audio/webm' }).arrayBuffer() : null;
-  return window.zinc.nativeSave(audioBuf, (audioStartedAt - native.startedAt) / 1000, {
-    name: projectName(),
-    duration,
-    tracked: true,
-    cursorHidden: true,
-    cursor: toCrop(tracking.cursor, cfg.crop),
-    clicks: toCrop(tracking.clicks, cfg.crop),
-    // The area was cropped at capture time already.
-    crop: null,
-    display: tracking.display,
-  });
+  return window.zinc.nativeSave(
+    audioBuf,
+    (audioStartedAt - native.startedAt) / 1000,
+    {
+      name: projectName(),
+      duration,
+      tracked: true,
+      cursorHidden: true,
+      cursor: toCrop(tracking.cursor, cfg.crop),
+      clicks: toCrop(tracking.clicks, cfg.crop),
+      keys: tracking.keys,
+      pauses: tracking.pauses,
+      // The area was cropped at capture time already.
+      crop: null,
+      display: tracking.display,
+      ...(webcam ? webcamMeta(cam, native.startedAt) : {}),
+    },
+    webcam,
+  );
 }
 
 /**
@@ -186,12 +230,14 @@ export async function record(cfg: RecordStart): Promise<Project | null> {
       window.zinc.recordingStarted(cfg.kind === 'window' ? '' : cfg.displayId, startedAt);
     };
     rec.start(1000);
+    const cam = await openWebcam(cfg.cameraId);
     await stopped;
     offStop();
     offCancel();
 
     const duration = (Date.now() - startedAt) / 1000;
     cleanup();
+    const webcam = (await cam?.finish(!cancelled)) ?? null;
     const tracking = await window.zinc.recordingFinished();
     if (cancelled) return null;
 
@@ -199,15 +245,22 @@ export async function record(cfg: RecordStart): Promise<Project | null> {
     const cursor: CursorSample[] = tracked ? toCrop(tracking.cursor, cfg.crop) : [];
     const clicks: ClickSample[] = tracked ? toCrop(tracking.clicks, cfg.crop) : [];
     const blob = new Blob(chunks, { type: 'video/webm' });
-    return await window.zinc.saveProject(await blob.arrayBuffer(), {
-      name: projectName(),
-      duration,
-      tracked,
-      cursor,
-      clicks,
-      crop: cfg.crop,
-      display: tracking.display,
-    });
+    return await window.zinc.saveProject(
+      await blob.arrayBuffer(),
+      {
+        name: projectName(),
+        duration,
+        tracked,
+        cursor,
+        clicks,
+        keys: tracking.keys,
+        pauses: tracking.pauses,
+        crop: cfg.crop,
+        display: tracking.display,
+        ...(webcam ? webcamMeta(cam, startedAt) : {}),
+      },
+      webcam,
+    );
   } catch (err) {
     cleanup();
     await window.zinc.recordingFinished();

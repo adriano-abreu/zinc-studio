@@ -1,5 +1,8 @@
-export type CursorSample = { t: number; x: number; y: number };
-export type ClickSample = { t: number; x: number; y: number; button: number };
+export type CursorSample = { t: number; x: number; y: number; /** Opacity, when the cursor fades out while idle. */ a?: number };
+/** A mouse press; `up` is when it was released (recordings made before 0.3.2 lack it). */
+export type ClickSample = { t: number; x: number; y: number; button: number; up?: number };
+/** A key press during the recording; `label` is the whole combo, like "Ctrl + Shift + P". */
+export type KeySample = { t: number; label: string; modifier: boolean };
 
 export type Zoom = {
   id: string;
@@ -10,29 +13,116 @@ export type Zoom = {
   follow: boolean;
   x: number;
   y: number;
+  /** "camera" zooms the whole shot; "loupe" shows a round magnifier over it. */
+  kind?: 'camera' | 'loupe';
+  /** Jump straight in and out, without the spring animation. */
+  instant?: boolean;
+  disabled?: boolean;
 };
 
 export type MotionPreset = 'smooth' | 'snappy' | 'slow';
 export type CursorMotion = 'smooth' | 'medium' | 'rapid' | 'none';
+export type ClickEffect = 'ripple' | 'circle' | 'none';
+export type CursorStyle = 'arrow' | 'arrow-dark' | 'dot';
+export type Aspect = 'auto' | '16:9' | '4:3' | '1:1' | '4:5' | '3:4' | '9:16' | 'custom';
+export type Corner = 'tl' | 'tr' | 'bl' | 'br';
 
 /** A kept range of the source video. Everything between segments is cut. */
-export type Segment = { id: string; start: number; end: number };
+export type Segment = {
+  id: string;
+  start: number;
+  end: number;
+  /** Playback speed of this piece (1 = as recorded). */
+  speed?: number;
+  /** 0..1 */
+  volume?: number;
+  hideCursor?: boolean;
+  /** Draw the recorded cursor path as is, without smoothing. */
+  rawCursor?: boolean;
+};
 
-export type Edits = {
-  segments: Segment[];
-  zooms: Zoom[];
+/** A rectangle over the video (normalized 0..1) shown for a time range. */
+export type Mask = {
+  id: string;
+  start: number;
+  end: number;
+  /** "blur" hides what is under it; "highlight" dims everything else. */
+  kind: 'blur' | 'highlight';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Blur amount, or how dark the rest of the screen gets (0..1). */
+  strength: number;
+  disabled?: boolean;
+};
+
+export type Music = { file: string; name: string; volume: number; fade: boolean };
+
+export type CameraLook = {
+  visible: boolean;
+  corner: Corner;
+  /** Share of the shorter canvas side. */
+  size: number;
+  shape: 'circle' | 'rounded' | 'square';
+  mirror: boolean;
+  shrinkOnZoom: boolean;
+};
+
+/** Everything about how the video looks, as opposed to what is in it (cuts, zooms, masks). */
+export type Look = {
+  /** A preset id, or "custom" (image), "color" or "gradient". */
   background: string;
   customBackground: string | null;
+  bgColor: string;
+  bgGradient: [string, string];
+  bgAngle: number;
+  /** Blur of an image background, in px at 1080p. */
+  bgBlur: number;
   padding: number;
   radius: number;
   shadow: number;
-  aspect: '16:9' | '4:3' | '1:1' | '9:16';
+  shadowAngle: number;
+  shadowDistance: number;
+  shadowBlur: number;
+  /** Border around the screen, share of the shorter side. */
+  inset: number;
+  insetColor: string;
+  insetOpacity: number;
+  aspect: Aspect;
+  customAspect: [number, number];
   motion: MotionPreset;
-  clickRipple: boolean;
+  motionBlur: boolean;
+  clickEffect: ClickEffect;
   clickPunch: boolean;
+  clickSound: boolean;
+  clickVolume: number;
   /** Only for recordings without the system cursor, where the editor draws it. */
   cursorMotion: CursorMotion;
   cursorSize: number;
+  cursorStyle: CursorStyle;
+  hideIdleCursor: boolean;
+  idleDelay: number;
+  loopCursor: boolean;
+  removeShakes: boolean;
+  cursorTilt: boolean;
+  showKeys: boolean;
+  keysSingle: boolean;
+  keysSize: number;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  volume: number;
+  noiseReduction: boolean;
+  normalizeAudio: boolean;
+  camera: CameraLook;
+};
+
+export type Edits = Look & {
+  segments: Segment[];
+  zooms: Zoom[];
+  masks: Mask[];
+  music: Music | null;
 };
 
 export type Project = {
@@ -44,11 +134,18 @@ export type Project = {
   tracked: boolean;
   cursor: CursorSample[];
   clicks: ClickSample[];
+  keys?: KeySample[];
+  /** Ranges (in seconds) during which the recording was paused; they start out cut. */
+  pauses?: [number, number][];
   display: { width: number; height: number; scaleFactor: number };
   /** Area recordings: the region of the captured display, normalized 0..1. */
   crop?: Crop | null;
   /** The system cursor is not in the video; the editor draws its own. */
   cursorHidden?: boolean;
+  /** The system pointer was blanked while windows moved, so drags need no cleanup. */
+  dragsClean?: boolean;
+  /** Webcam recorded next to the screen; `offset` is when it started, in video time. */
+  webcam?: { file: string; offset: number } | null;
   edits: Edits | null;
 };
 
@@ -72,8 +169,10 @@ export type RecordRequest = {
   displayId?: string;
   crop?: Crop;
   micId: string;
+  cameraId: string;
   systemAudio: boolean;
   countdown: number;
+  highlightArea: boolean;
 };
 
 export type RecordStart = {
@@ -82,9 +181,25 @@ export type RecordStart = {
   displayId: string;
   crop: Crop | null;
   micId: string;
+  cameraId: string;
   systemAudio: boolean;
   size: { width: number; height: number };
 };
+
+export type ExportFormat = 'mp4' | 'hevc' | 'gif';
+export type EncodeOptions = {
+  format: ExportFormat;
+  fps: number;
+  duration: number;
+  quality: 'studio' | 'social' | 'web';
+  gifLoop: boolean;
+  volume: number;
+  noiseReduction: boolean;
+  normalizeAudio: boolean;
+  music: { file: string; volume: number; fade: boolean } | null;
+};
+
+type Tracking = { cursor: CursorSample[]; clicks: ClickSample[]; keys: KeySample[]; pauses: [number, number][]; display: Project['display'] };
 
 declare global {
   interface Window {
@@ -103,23 +218,33 @@ declare global {
       onRecordStart(fn: (cfg: RecordStart) => void): () => void;
       displayInfo(id: string): Promise<{ index: number; count: number; width: number; height: number; primary: boolean }>;
       recordingStarted(displayId: string, startedAt: number): Promise<void>;
-      recordingFinished(): Promise<{ cursor: CursorSample[]; clicks: ClickSample[]; display: Project['display'] }>;
+      recordingFinished(): Promise<Tracking>;
       requestStop(): void;
       requestCancel(): void;
+      requestRestart(): void;
+      setPaused(paused: boolean): void;
       onStop(fn: () => void): () => void;
       onCancel(fn: () => void): () => void;
+      toggleNotes(): Promise<void>;
       nativeStart(displayId: string, crop: Crop | null): Promise<{ startedAt: number } | null>;
       nativeStop(): Promise<void>;
       nativeDiscard(): Promise<void>;
-      nativeSave(audio: ArrayBuffer | null, audioOffset: number, meta: Partial<Project>): Promise<Project>;
-      saveProject(webm: ArrayBuffer, meta: Partial<Project>): Promise<Project>;
+      nativeSave(audio: ArrayBuffer | null, audioOffset: number, meta: Partial<Project>, webcam: ArrayBuffer | null): Promise<Project>;
+      saveProject(webm: ArrayBuffer, meta: Partial<Project>, webcam: ArrayBuffer | null): Promise<Project>;
+      importVideo(): Promise<Project | null>;
       listProjects(): Promise<ProjectSummary[]>;
       loadProject(id: string): Promise<{ project: Project; video: ArrayBuffer; mime: string }>;
+      readProjectFile(id: string, name: string): Promise<ArrayBuffer>;
+      attachFile(id: string): Promise<{ file: string; name: string } | null>;
       updateProject(id: string, patch: Partial<Project>): Promise<void>;
+      duplicateProject(id: string): Promise<void>;
       deleteProject(id: string): Promise<void>;
-      chooseExport(name: string, format: 'mp4' | 'gif'): Promise<string | null>;
-      encodeExport(webm: ArrayBuffer, out: string, opts: { fps: number; duration: number }): Promise<string>;
+      showProjectFolder(id: string): Promise<void>;
+      chooseExport(name: string, format: ExportFormat): Promise<string | null>;
+      encodeExport(webm: ArrayBuffer, out: string, projectId: string, opts: EncodeOptions): Promise<string>;
       onExportProgress(fn: (p: number) => void): () => void;
+      saveImage(name: string, dataUrl: string): Promise<string | null>;
+      copyImage(dataUrl: string): Promise<void>;
       reveal(p: string): Promise<void>;
     };
   }

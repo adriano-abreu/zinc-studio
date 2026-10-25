@@ -1,7 +1,7 @@
 {
   "name": "zinc-studio",
   "productName": "Zinc Studio",
-  "version": "0.2.0",
+  "version": "0.3.6",
   "description": "Gravador de tela com zoom automático, rastreio de mouse e editor.",
   "author": "Adriano",
   "main": "dist/main/main.js",
@@ -12,10 +12,11 @@
     "build": "npm run build:main && npm run build:renderer",
     "start": "npm run build && electron .",
     "typecheck": "tsc -p .",
-    "dist": "npm run build && electron-builder --win nsis"
+    "fetch:ffmpeg": "node scripts/fetch-ffmpeg.mjs",
+    "dist": "npm run fetch:ffmpeg && npm run build && electron-builder --win nsis"
   },
   "dependencies": {
-    "ffmpeg-static": "5.3.0",
+    "koffi": "3.3.4",
     "uiohook-napi": "1.5.5"
   },
   "devDependencies": {
@@ -26,6 +27,7 @@
     "electron": "43.2.0",
     "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
+    "ffmpeg-static": "5.3.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "typescript": "^5.9.3",
@@ -44,9 +46,16 @@
       "build/icon.png",
       "package.json"
     ],
+    "extraResources": [
+      {
+        "from": "vendor/ffmpeg.exe",
+        "to": "ffmpeg.exe"
+      }
+    ],
     "asarUnpack": [
-      "node_modules/ffmpeg-static/**",
-      "node_modules/uiohook-napi/**"
+      "node_modules/uiohook-napi/**",
+      "node_modules/koffi/**",
+      "node_modules/@koromix/**"
     ],
     "win": {
       "target": [
