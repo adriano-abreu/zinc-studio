@@ -1,7 +1,7 @@
 {
   "name": "zinc-studio",
   "productName": "Zinc Studio",
-  "version": "0.3.7",
+  "version": "0.3.9",
   "description": "Gravador de tela com zoom automático, rastreio de mouse e editor.",
   "author": "Adriano",
   "main": "dist/main/main.js",
