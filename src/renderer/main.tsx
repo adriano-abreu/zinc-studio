@@ -31,7 +31,9 @@ function App() {
 
   return (
     <>
-      {projectId ? <Editor projectId={projectId} onClose={() => setProjectId(null)} /> : <Home onOpen={setProjectId} error={status.error} />}
+      {/* Keyed by project so a recording made with the editor open starts from fresh state
+          instead of inheriting (and saving over the new project) the previous project's edits. */}
+      {projectId ? <Editor key={projectId} projectId={projectId} onClose={() => setProjectId(null)} /> : <Home onOpen={setProjectId} error={status.error} />}
       {status.saving && (
         <div className="overlay">
           <div className="saving">Preparando editor…</div>
