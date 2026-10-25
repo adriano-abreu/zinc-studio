@@ -3,6 +3,7 @@ import type { Edits, Look } from './types';
 export const DEFAULT_LOOK: Look = {
   background: 'zinc',
   customBackground: null,
+  bgWallpaper: null,
   bgColor: '#27272a',
   bgGradient: ['#6366f1', '#ec4899'],
   bgAngle: 135,
