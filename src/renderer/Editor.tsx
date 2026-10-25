@@ -8,7 +8,7 @@ import { Inspector, type Tab } from './Inspector';
 import { loadPresets, lookOf, savePresets, startingLook } from './look';
 import { autoZooms, DEFAULT_ZOOM, finishCursor, removeShakes, simulateCamera, smoothCursor } from './motion';
 import { aspectRatio, drawFrame, layout, outputSize, type FrameInput, type Layout } from './render';
-import { editedTime, keptLength, mergeWith, migrateEdits, segmentAt, segmentFrom, segmentsAround, sourceTime, splitAt } from './segments';
+import { canJoin, editedTime, joinWith, keptLength, migrateEdits, segmentAt, segmentFrom, segmentsAround, sourceTime, splitAt } from './segments';
 import { clicksBetween, playClick } from './sounds';
 import { StageOverlay } from './StageOverlay';
 import { MAX_SCALE, Timeline, type Selection } from './Timeline';
@@ -336,13 +336,23 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
     const v = videoRef.current;
     if (!v || !playing || !edits) return;
     let id = 0;
+    // Where we last jumped over a cut. The frame shown after that seek can sit a few ms
+    // before the target, which must not trigger the jump again (it would loop forever).
+    let jumpedTo = -1;
     lastClickT.current = v.currentTime;
     const onFrame = (_now: number, meta: VideoFrameCallbackMetadata) => {
-      const t = meta.mediaTime;
+      if (v.seeking) {
+        id = v.requestVideoFrameCallback(onFrame);
+        return;
+      }
+      let t = meta.mediaTime;
+      const ahead = segmentFrom(edits.segments, t);
+      if (ahead && ahead.start === jumpedTo && t < ahead.start && ahead.start - t < 0.1) t = ahead.start;
       const seg = segmentFrom(edits.segments, t);
       if (!seg) {
         if (loop) {
           v.currentTime = edits.segments[0].start;
+          jumpedTo = edits.segments[0].start;
           lastClickT.current = edits.segments[0].start;
           id = v.requestVideoFrameCallback(onFrame);
           return;
@@ -355,6 +365,7 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
       }
       if (t < seg.start - 1e-3) {
         v.currentTime = seg.start;
+        jumpedTo = seg.start;
         lastClickT.current = seg.start;
       } else {
         const rate = seg.speed ?? 1;
@@ -474,7 +485,7 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
 
   const mergeSegment = (id: string, dir: -1 | 1) => {
     if (!edits) return;
-    const next = mergeWith(edits.segments, id, dir);
+    const next = joinWith(edits.segments, id, dir);
     if (!next) return;
     set('segments', next);
     const i = edits.segments.findIndex((s) => s.id === id);
@@ -654,8 +665,8 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
       { label: (s.volume ?? 1) === 0 ? 'Ativar som' : 'Silenciar', onClick: () => updateSegment(s.id, { volume: (s.volume ?? 1) === 0 ? 1 : 0 }) },
       ...(project?.cursorHidden ? [{ label: s.hideCursor ? 'Mostrar cursor' : 'Esconder cursor', onClick: () => updateSegment(s.id, { hideCursor: !s.hideCursor }) }] : []),
       'sep' as const,
-      { label: 'Juntar com anterior', disabled: i === 0, onClick: () => mergeSegment(s.id, -1) },
-      { label: 'Juntar com próximo', disabled: i === edits.segments.length - 1, onClick: () => mergeSegment(s.id, 1) },
+      { label: 'Juntar com anterior', disabled: !canJoin(edits.segments, s.id, -1), onClick: () => mergeSegment(s.id, -1) },
+      { label: 'Juntar com próximo', disabled: !canJoin(edits.segments, s.id, 1), onClick: () => mergeSegment(s.id, 1) },
       'sep' as const,
       { label: 'Excluir trecho', danger: true, hint: 'Del', disabled: edits.segments.length < 2, onClick: () => removeSegment(s.id) },
     ];
@@ -765,7 +776,6 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  const segIndex = segment && edits ? edits.segments.findIndex((s) => s.id === segment.id) : -1;
 
   return (
     <div className="editor">
@@ -855,7 +865,7 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
               speedAll: () => segment && set('segments', edits.segments.map((s) => ({ ...s, speed: segment.speed ?? 1 }))),
               merge: (dir) => segment && mergeSegment(segment.id, dir),
               remove: () => segment && removeSegment(segment.id),
-              canMerge: [segIndex > 0, segIndex >= 0 && segIndex < edits.segments.length - 1],
+              canMerge: segment ? [canJoin(edits.segments, segment.id, -1), canJoin(edits.segments, segment.id, 1)] : [false, false],
               canRemove: edits.segments.length > 1,
             }}
             maskActions={{

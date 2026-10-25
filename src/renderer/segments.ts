@@ -100,3 +100,17 @@ export function mergeWith(segs: Segment[], id: string, dir: -1 | 1): Segment[] |
   const merged = { ...a, end: b.end };
   return segs.flatMap((s, k) => (k === Math.min(i, j) ? [merged] : k === Math.max(i, j) ? [] : [s]));
 }
+
+/** Whether a segment and its neighbour touch in the source, with nothing cut between them. */
+export function canJoin(segs: Segment[], id: string, dir: -1 | 1): boolean {
+  const i = segs.findIndex((s) => s.id === id);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= segs.length) return false;
+  const [a, b] = dir === 1 ? [segs[i], segs[j]] : [segs[j], segs[i]];
+  return Math.abs(b.start - a.end) < 1e-3;
+}
+
+/** Join a segment with its neighbour, but only when that would not bring back a cut. */
+export function joinWith(segs: Segment[], id: string, dir: -1 | 1): Segment[] | null {
+  return canJoin(segs, id, dir) ? mergeWith(segs, id, dir) : null;
+}
