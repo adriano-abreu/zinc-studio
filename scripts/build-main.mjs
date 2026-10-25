@@ -5,7 +5,7 @@ const common = {
   platform: 'node',
   target: 'node22',
   format: 'cjs',
-  external: ['electron', 'uiohook-napi', 'ffmpeg-static'],
+  external: ['electron', 'uiohook-napi', 'ffmpeg-static', 'koffi'],
   sourcemap: false,
 };
 

@@ -4,10 +4,10 @@ import { loadPrefs, savePrefs, type CapturePrefs } from './prefs';
 import type { Source } from './types';
 
 type Mode = 'screen' | 'window' | 'area' | null;
-type Popover = 'windows' | 'mic' | 'settings' | null;
+type Popover = 'windows' | 'mic' | 'camera' | 'settings' | null;
 
 const BAR_HEIGHT = 84;
-const POPOVER_HEIGHT = { windows: 460, mic: 300, settings: 260 } as const;
+const POPOVER_HEIGHT = { windows: 460, mic: 300, camera: 300, settings: 380 } as const;
 
 /** Floating capture toolbar: pick what to record and the audio inputs. */
 export function Toolbar() {
@@ -15,6 +15,7 @@ export function Toolbar() {
   const [mode, setMode] = useState<Mode>(null);
   const [popover, setPopover] = useState<Popover>(null);
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
+  const [cams, setCams] = useState<MediaDeviceInfo[]>([]);
   const [windows, setWindows] = useState<Source[] | null>(null);
 
   const update = (p: Partial<CapturePrefs>) =>
@@ -25,7 +26,10 @@ export function Toolbar() {
     });
 
   useEffect(() => {
-    navigator.mediaDevices.enumerateDevices().then((d) => setMics(d.filter((x) => x.kind === 'audioinput')));
+    navigator.mediaDevices.enumerateDevices().then((d) => {
+      setMics(d.filter((x) => x.kind === 'audioinput'));
+      setCams(d.filter((x) => x.kind === 'videoinput'));
+    });
     const off = window.zinc.onPickCancelled(() => setMode(null));
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
@@ -66,6 +70,7 @@ export function Toolbar() {
   }
 
   const micName = prefs.micId ? mics.find((m) => m.deviceId === prefs.micId)?.label || 'Microfone' : 'Sem microfone';
+  const camName = prefs.cameraId ? cams.find((m) => m.deviceId === prefs.cameraId)?.label || 'Câmera' : 'Sem câmera';
 
   return (
     <div className="toolbar-root">
@@ -111,21 +116,42 @@ export function Toolbar() {
         </div>
       )}
 
-      {popover === 'settings' && (
-        <div className="popover menu-popover" style={{ right: 12 }}>
-          <span className="menu-label">Contagem regressiva</span>
-          {[0, 3, 5, 10].map((s) => (
+      {popover === 'camera' && (
+        <div className="popover menu-popover" style={{ left: 400 }}>
+          {[{ deviceId: '', label: 'Sem câmera' } as MediaDeviceInfo, ...cams].map((m) => (
             <button
-              key={s}
-              className={`menu-item ${prefs.countdown === s ? 'on' : ''}`}
+              key={m.deviceId || 'none'}
+              className={`menu-item ${prefs.cameraId === m.deviceId ? 'on' : ''}`}
               onClick={() => {
-                update({ countdown: s });
+                update({ cameraId: m.deviceId });
                 open(null);
               }}
             >
-              {s === 0 ? 'Sem contagem' : `${s} segundos`}
+              {m.label || 'Câmera'}
             </button>
           ))}
+          {!cams.length && <span className="menu-label">Nenhuma câmera encontrada</span>}
+        </div>
+      )}
+
+      {popover === 'settings' && (
+        <div className="popover menu-popover settings-popover" style={{ right: 12 }}>
+          <span className="menu-label">Contagem regressiva</span>
+          <div className="menu-row">
+            {[0, 3, 5, 10].map((s) => (
+              <button key={s} className={`menu-chip ${prefs.countdown === s ? 'on' : ''}`} onClick={() => update({ countdown: s })}>
+                {s === 0 ? 'Não' : `${s}s`}
+              </button>
+            ))}
+          </div>
+          <span className="menu-label">Durante a gravação</span>
+          <button className={`menu-item check ${prefs.highlightArea ? 'on' : ''}`} onClick={() => update({ highlightArea: !prefs.highlightArea })}>
+            Escurecer fora da área gravada
+          </button>
+          <button className="menu-item" onClick={() => window.zinc.toggleNotes()}>
+            Notas do apresentador…
+          </button>
+          <span className="menu-hint">As notas e a barra de controle não aparecem no vídeo.</span>
         </div>
       )}
 
@@ -141,6 +167,10 @@ export function Toolbar() {
         <button className={`tb-pill ${popover === 'mic' ? 'open' : ''}`} onClick={() => open(popover === 'mic' ? null : 'mic')}>
           <Icon name={prefs.micId ? 'mic' : 'mic-off'} />
           <span className="tb-pill-text">{micName}</span>
+        </button>
+        <button className={`tb-pill ${popover === 'camera' ? 'open' : ''} ${prefs.cameraId ? '' : 'off'}`} onClick={() => open(popover === 'camera' ? null : 'camera')}>
+          <Icon name={prefs.cameraId ? 'camera' : 'camera-off'} />
+          <span className="tb-pill-text">{camName}</span>
         </button>
         <button className={`tb-pill ${prefs.systemAudio ? '' : 'off'}`} onClick={() => update({ systemAudio: !prefs.systemAudio })}>
           <Icon name={prefs.systemAudio ? 'speaker' : 'speaker-off'} />

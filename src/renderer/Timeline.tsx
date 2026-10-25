@@ -1,8 +1,10 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { formatTime } from './format';
 import { Icon } from './icons';
-import { editedTime, keptLength, MIN_SEGMENT, segmentAt, sourceTime } from './segments';
-import type { ClickSample, Edits, Segment, Zoom } from './types';
+import { editedTime, keptLength, MIN_SEGMENT, segLength, segmentAt, sourceTime } from './segments';
+import type { ClickSample, Edits, Mask, Segment, Zoom } from './types';
+
+export type Selection = { kind: 'zoom' | 'segment' | 'mask'; id: string } | null;
 
 type Props = {
   duration: number;
@@ -13,19 +15,24 @@ type Props = {
   scale: number;
   edits: Edits;
   clicks: ClickSample[];
-  selectedZoom: string | null;
-  selectedSegment: string | null;
+  /** Audio peaks over the whole source, 0..1. */
+  peaks: Float32Array | null;
+  selection: Selection;
   onScale: (scale: number) => void;
   onSeek: (t: number) => void;
   onSegments: (segments: Segment[]) => void;
-  onSelectSegment: (id: string | null) => void;
   onZooms: (zooms: Zoom[]) => void;
-  onSelectZoom: (id: string | null) => void;
+  onMasks: (masks: Mask[]) => void;
+  onSelect: (s: Selection) => void;
   onAddZoom: (t: number) => void;
+  onAddMask: (t: number) => void;
+  onContext: (s: NonNullable<Selection>, x: number, y: number) => void;
 };
 
-const MIN_ZOOM = 0.5;
+const MIN_BLOCK = 0.5;
 export const MAX_SCALE = 32;
+
+type Block = { id: string; start: number; end: number };
 
 /**
  * The timeline shows the edited video: kept segments sit back to back and cut ranges
@@ -33,14 +40,15 @@ export const MAX_SCALE = 32;
  * positions are converted with editedTime/sourceTime at the edges.
  */
 export function Timeline(props: Props) {
-  const { duration, time, playing, scale, edits, clicks, selectedZoom, selectedSegment } = props;
-  const { onScale, onSeek, onSegments, onSelectSegment, onZooms, onSelectZoom, onAddZoom } = props;
+  const { duration, time, playing, scale, edits, clicks, selection, peaks } = props;
+  const { onScale, onSeek, onSegments, onZooms, onMasks, onSelect, onAddZoom, onAddMask, onContext } = props;
   const segs = edits.segments;
   const total = keptLength(segs);
   const ed = (t: number) => editedTime(segs, t);
   const scrollRef = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLDivElement>(null);
   const pct = (e: number) => `${(e / Math.max(total, 0.001)) * 100}%`;
+  const isSel = (kind: NonNullable<Selection>['kind'], id: string) => selection?.kind === kind && selection.id === id;
 
   /** Edited time under the pointer. */
   const timeAt = (clientX: number) => {
@@ -95,6 +103,7 @@ export function Timeline(props: Props) {
   // ---------- dragging ----------
   /** Generic pointer drag helper, reporting the edited-time delta since pointerdown. */
   const drag = (e: React.PointerEvent, onMove: (dt: number, t: number) => void) => {
+    if (e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
     const t0 = timeAt(e.clientX);
@@ -108,50 +117,58 @@ export function Timeline(props: Props) {
   };
 
   const scrub = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
     onSeek(sourceTime(segs, timeAt(e.clientX)));
     drag(e, (_dt, t) => onSeek(sourceTime(segs, t)));
   };
 
-  // Zooms are dragged in edited time and stored back in source time.
-  const moveZoom = (e: React.PointerEvent, z: Zoom, edge: 'start' | 'end' | 'body') => {
-    onSelectZoom(z.id);
-    onSelectSegment(null);
-    const zs = ed(z.start);
-    const ze = ed(z.end);
-    const others = edits.zooms.filter((o) => o.id !== z.id).map((o) => ({ s: ed(o.start), e: ed(o.end) }));
-    const prevEnd = Math.max(0, ...others.filter((o) => o.e <= zs + 1e-6).map((o) => o.e));
-    const nextStart = Math.min(total, ...others.filter((o) => o.s >= ze - 1e-6).map((o) => o.s));
+  // Zooms and masks are dragged in edited time and stored back in source time; blocks
+  // on the same track never overlap.
+  function moveBlock<T extends Block>(e: React.PointerEvent, list: T[], b: T, edge: 'start' | 'end' | 'body', apply: (next: T[]) => void) {
+    const bs = ed(b.start);
+    const be = ed(b.end);
+    const others = list.filter((o) => o.id !== b.id).map((o) => ({ s: ed(o.start), e: ed(o.end) }));
+    const prevEnd = Math.max(0, ...others.filter((o) => o.e <= bs + 1e-6).map((o) => o.e));
+    const nextStart = Math.min(total, ...others.filter((o) => o.s >= be - 1e-6).map((o) => o.s));
     drag(e, (dt) => {
-      let s = zs;
-      let en = ze;
-      if (edge === 'start') s = Math.min(Math.max(prevEnd, zs + dt), ze - MIN_ZOOM);
-      else if (edge === 'end') en = Math.max(Math.min(nextStart, ze + dt), zs + MIN_ZOOM);
+      let s = bs;
+      let en = be;
+      if (edge === 'start') s = Math.min(Math.max(prevEnd, bs + dt), be - MIN_BLOCK);
+      else if (edge === 'end') en = Math.max(Math.min(nextStart, be + dt), bs + MIN_BLOCK);
       else {
-        const len = ze - zs;
-        s = Math.min(Math.max(prevEnd, zs + dt), nextStart - len);
+        const len = be - bs;
+        s = Math.min(Math.max(prevEnd, bs + dt), nextStart - len);
         en = s + len;
       }
       const start = sourceTime(segs, s);
       const end = sourceTime(segs, en, true);
-      onZooms(edits.zooms.map((o) => (o.id === z.id ? { ...o, start, end } : o)));
+      apply(list.map((o) => (o.id === b.id ? { ...o, start, end } : o)));
     });
-  };
+  }
 
   // Trimming a segment edge changes its source range; the pieces after it ripple along.
   const trimEdge = (e: React.PointerEvent, seg: Segment, which: 'start' | 'end') => {
-    onSelectSegment(seg.id);
-    onSelectZoom(null);
+    onSelect({ kind: 'segment', id: seg.id });
     const i = segs.findIndex((s) => s.id === seg.id);
     const lo = i > 0 ? segs[i - 1].end : 0;
     const hi = i < segs.length - 1 ? segs[i + 1].start : duration;
+    const speed = seg.speed ?? 1;
     drag(e, (dt) => {
+      const d = dt * speed;
       const next =
         which === 'start'
-          ? { ...seg, start: Math.min(Math.max(lo, seg.start + dt), seg.end - MIN_SEGMENT) }
-          : { ...seg, end: Math.max(Math.min(hi, seg.end + dt), seg.start + MIN_SEGMENT) };
+          ? { ...seg, start: Math.min(Math.max(lo, seg.start + d), seg.end - MIN_SEGMENT) }
+          : { ...seg, end: Math.max(Math.min(hi, seg.end + d), seg.start + MIN_SEGMENT) };
       onSegments(segs.map((s) => (s.id === seg.id ? next : s)));
       onSeek(which === 'start' ? next.start : next.end - 1e-3);
     });
+  };
+
+  const context = (s: NonNullable<Selection>) => (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onSelect(s);
+    onContext(s, e.clientX, e.clientY);
   };
 
   // Ruler ticks sized to what is visible, not to the whole video.
@@ -162,9 +179,33 @@ export function Timeline(props: Props) {
   let acc = 0;
   const laidOut = segs.map((s) => {
     const at = acc;
-    acc += s.end - s.start;
+    acc += segLength(s);
     return { seg: s, at };
   });
+
+  const blocks = <T extends Block>(list: T[], kind: 'zoom' | 'mask', apply: (next: T[]) => void, label: (b: T) => React.ReactNode, disabled: (b: T) => boolean) =>
+    list.map((b) => {
+      const bs = ed(b.start);
+      const be = ed(b.end);
+      if (be - bs < 0.05) return null; // entirely inside a cut
+      return (
+        <div
+          key={b.id}
+          className={`block ${kind}-block ${isSel(kind, b.id) ? 'selected' : ''} ${disabled(b) ? 'disabled' : ''}`}
+          style={{ left: pct(bs), width: pct(be - bs) }}
+          onPointerDown={(e) => {
+            onSelect({ kind, id: b.id });
+            moveBlock(e, list, b, 'body', apply);
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onContextMenu={context({ kind, id: b.id })}
+        >
+          <div className="handle left" onPointerDown={(e) => { onSelect({ kind, id: b.id }); moveBlock(e, list, b, 'start', apply); }} />
+          <span>{label(b)}</span>
+          <div className="handle right" onPointerDown={(e) => { onSelect({ kind, id: b.id }); moveBlock(e, list, b, 'end', apply); }} />
+        </div>
+      );
+    });
 
   return (
     <div className="timeline-scroll" ref={scrollRef} onScroll={(e) => (lastScroll.current = e.currentTarget.scrollLeft)}>
@@ -181,16 +222,20 @@ export function Timeline(props: Props) {
           {laidOut.map(({ seg: s, at }) => (
             <div
               key={s.id}
-              className={`clip ${selectedSegment === s.id ? 'selected' : ''}`}
-              style={{ left: pct(at), width: pct(s.end - s.start) }}
+              className={`clip ${isSel('segment', s.id) ? 'selected' : ''}`}
+              style={{ left: pct(at), width: pct(segLength(s)) }}
               onPointerDown={(e) => {
-                onSelectSegment(s.id);
-                onSelectZoom(null);
+                onSelect({ kind: 'segment', id: s.id });
                 scrub(e);
               }}
+              onContextMenu={context({ kind: 'segment', id: s.id })}
             >
+              {peaks && <Waveform peaks={peaks} duration={duration} start={s.start} end={s.end} />}
               <span className="clip-label">
-                <Icon name="scissors" size={12} /> {formatTime(s.end - s.start, true)}
+                <Icon name="scissors" size={12} /> {formatTime(segLength(s), true)}
+                {(s.speed ?? 1) !== 1 && <em className="clip-badge">{s.speed}×</em>}
+                {(s.volume ?? 1) === 0 && <em className="clip-badge">mudo</em>}
+                {s.hideCursor && <em className="clip-badge">sem cursor</em>}
               </span>
               <div className="handle left" onPointerDown={(e) => trimEdge(e, s, 'start')} />
               <div className="handle right" onPointerDown={(e) => trimEdge(e, s, 'end')} />
@@ -205,30 +250,28 @@ export function Timeline(props: Props) {
 
         <div
           className="track zoom-track"
-          onPointerDown={() => onSelectZoom(null)}
+          onPointerDown={(e) => e.button === 0 && onSelect(null)}
           onDoubleClick={(e) => onAddZoom(sourceTime(segs, timeAt(e.clientX)))}
         >
-          {edits.zooms.map((z) => {
-            const zs = ed(z.start);
-            const ze = ed(z.end);
-            if (ze - zs < 0.05) return null; // entirely inside a cut
-            return (
-              <div
-                key={z.id}
-                className={`zoom-block ${selectedZoom === z.id ? 'selected' : ''}`}
-                style={{ left: pct(zs), width: pct(ze - zs) }}
-                onPointerDown={(e) => moveZoom(e, z, 'body')}
-                onDoubleClick={(e) => e.stopPropagation()}
-              >
-                <div className="handle left" onPointerDown={(e) => moveZoom(e, z, 'start')} />
-                <span>
-                  <Icon name="zoom" size={12} /> {z.scale.toFixed(1)}×{z.follow ? ' · auto' : ''}
-                </span>
-                <div className="handle right" onPointerDown={(e) => moveZoom(e, z, 'end')} />
-              </div>
-            );
-          })}
+          {blocks(edits.zooms, 'zoom', onZooms, (z) => (
+            <>
+              <Icon name={z.kind === 'loupe' ? 'search' : 'zoom'} size={12} /> {z.scale.toFixed(1)}×{z.follow ? ' · auto' : ''}{z.instant ? ' · corte' : ''}
+            </>
+          ), (z) => !!z.disabled)}
           {!edits.zooms.length && <span className="track-hint">Dois cliques para adicionar um zoom</span>}
+        </div>
+
+        <div
+          className="track mask-track"
+          onPointerDown={(e) => e.button === 0 && onSelect(null)}
+          onDoubleClick={(e) => onAddMask(sourceTime(segs, timeAt(e.clientX)))}
+        >
+          {blocks(edits.masks, 'mask', onMasks, (m) => (
+            <>
+              <Icon name={m.kind === 'blur' ? 'eye-off' : 'mask'} size={12} /> {m.kind === 'blur' ? 'Desfoque' : 'Destaque'}
+            </>
+          ), (m) => !!m.disabled)}
+          {!edits.masks.length && <span className="track-hint">Dois cliques para adicionar uma máscara (desfoque ou destaque)</span>}
         </div>
 
         <div className="playhead" style={{ left: pct(head) }}>
@@ -236,5 +279,29 @@ export function Timeline(props: Props) {
         </div>
       </div>
     </div>
+  );
+}
+
+/** Audio peaks of one segment's source range, drawn as a mirrored bar graph. */
+function Waveform({ peaks, duration, start, end }: { peaks: Float32Array; duration: number; start: number; end: number }) {
+  const d = useMemo(() => {
+    const a = Math.floor((start / duration) * peaks.length);
+    const b = Math.max(a + 1, Math.ceil((end / duration) * peaks.length));
+    const n = Math.min(240, b - a);
+    let path = '';
+    for (let i = 0; i < n; i++) {
+      let m = 0;
+      const from = a + Math.floor((i / n) * (b - a));
+      const to = a + Math.floor(((i + 1) / n) * (b - a));
+      for (let j = from; j < Math.max(to, from + 1); j++) m = Math.max(m, peaks[j] ?? 0);
+      const h = Math.max(0.5, m * 46);
+      path += `M${i + 0.5} ${50 - h}V${50 + h}`;
+    }
+    return { path, n };
+  }, [peaks, duration, start, end]);
+  return (
+    <svg className="waveform" viewBox={`0 0 ${d.n} 100`} preserveAspectRatio="none" aria-hidden>
+      <path d={d.path} />
+    </svg>
   );
 }

@@ -53,7 +53,7 @@
     </td>
     <td width="25%" valign="top">
       <h3>⚡ Leve na gravação</h3>
-      Captura nativa pelo Desktop Duplication do Windows com encoder de hardware (NVENC, AMF ou Quick Sync) quando disponível.
+      Captura nativa pelo Windows Graphics Capture com encoder de hardware (NVENC, AMF ou Quick Sync) quando disponível.
     </td>
   </tr>
 </table>
@@ -66,37 +66,49 @@
   <tr>
     <td width="50%" valign="top">
       <h3>Grave o que importa</h3>
-      Uma barra flutuante escolhe o que gravar: <b>a tela inteira</b>, <b>uma janela</b> (com miniaturas de todas as janelas abertas) ou <b>uma área</b> desenhada com o mouse. Escolha o microfone, ligue ou desligue o áudio do sistema e defina uma contagem regressiva de 3, 5 ou 10 segundos.
+      Uma barra flutuante escolhe o que gravar: <b>a tela inteira</b>, <b>uma janela</b> (com miniaturas de todas as janelas abertas) ou <b>uma área</b> desenhada com o mouse. Escolha o microfone, a webcam, ligue ou desligue o áudio do sistema e defina uma contagem regressiva de 3, 5 ou 10 segundos.
       <br><br>
-      Durante a gravação, o Zinc Studio registra a posição do mouse e cada clique, para que o editor saiba exatamente onde a ação aconteceu.
+      Durante a gravação, dá para <b>pausar</b>, <b>recomeçar</b> do zero ou abrir as <b>notas do apresentador</b>, um teleprompter com rolagem automática. O Zinc Studio registra a posição do mouse, cada clique e os atalhos de teclado, para que o editor saiba exatamente onde a ação aconteceu. Também dá para importar um vídeo que já existe e editá-lo do mesmo jeito.
     </td>
     <td width="50%" valign="top">
       <h3>Zoom que entende o seu vídeo</h3>
-      Os zooms são criados sozinhos a partir dos cliques e aparecem na timeline, onde você pode mover, esticar, apagar ou criar novos. Cada zoom tem intensidade própria (1,1× a 3,5×) e pode <b>seguir o mouse</b> ou ficar <b>travado em um ponto fixo</b>.
+      Os zooms são criados sozinhos a partir dos cliques e aparecem na timeline, onde você pode mover, esticar, apagar ou criar novos. Cada zoom tem intensidade própria (1,1× a 3,5×), pode <b>seguir o mouse</b> ou ficar <b>travado em um ponto fixo</b>, e pode ser uma <b>lupa</b> redonda que amplia só o ponto de interesse.
       <br><br>
-      A câmera usa três perfis de movimento: <i>suave</i>, <i>ágil</i> e <i>lento</i>. Como a gravação já está completa, ela antecipa o movimento do cursor em vez de correr atrás dele.
+      A câmera usa três perfis de movimento (<i>suave</i>, <i>ágil</i> e <i>lento</i>), com desfoque de movimento opcional. Como a gravação já está completa, ela antecipa o movimento do cursor em vez de correr atrás dele.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <h3>Corte sem medo</h3>
-      Divida o vídeo em trechos com <kbd>S</kbd>, apague o que não serve e a reprodução pula os cortes automaticamente. Desfazer e refazer funcionam para tudo, até depois de arrastar um controle deslizante.
+      Divida o vídeo em trechos com <kbd>S</kbd>, apague o que não serve e a reprodução pula os cortes automaticamente. Cada trecho tem <b>velocidade</b> própria (0,25× a 8×) e volume próprio, e os momentos pausados já chegam cortados. Desfazer e refazer funcionam para tudo, até depois de arrastar um controle deslizante.
       <br><br>
-      Uma timeline com zoom próprio (<kbd>Ctrl</kbd> + roda do mouse) deixa ajustar cortes e zooms com precisão de quadro.
+      Uma timeline com zoom próprio (<kbd>Ctrl</kbd> + roda do mouse) deixa ajustar cortes, zooms e máscaras com precisão de quadro.
     </td>
     <td width="50%" valign="top">
       <h3>Cliques que se veem</h3>
-      Uma onda opcional marca cada clique, e um leve <b>pulso de zoom</b> dá peso à ação. O cursor desenhado tem quatro níveis de suavidade (suave, médio, rápido ou nenhum) e pode ser aumentado até 3× ou escondido.
+      Uma onda ou círculo marca cada clique, com som de clique opcional, e um leve <b>pulso de zoom</b> dá peso à ação. O cursor desenhado tem três estilos, quatro níveis de suavidade, pode ser aumentado até 3×, inclinar ao se mover, remover tremidas e sumir quando fica parado. Os atalhos de teclado usados podem aparecer na tela.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Esconda e destaque</h3>
+      <b>Máscaras</b> na timeline (<kbd>M</kbd>) desfocam e-mails, senhas e nomes, ou escurecem o resto da tela para destacar uma área.
+      <br><br>
+      A <b>webcam</b> gravada junto aparece num canto, em círculo, cantos arredondados ou quadrado, e pode diminuir durante os zooms.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Som limpo</h3>
+      Volume geral, <b>redução de ruído</b> e nivelamento da voz, além de <b>música de fundo</b> com entrada e saída suaves.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <h3>Um visual que vende o vídeo</h3>
-      Dez fundos prontos (Zinc, Grafite, Névoa, Aurora, Pôr do sol, Oceano, Campo, Pêssego, Preto e Branco) ou uma imagem sua. Ajuste margem, raio dos cantos e sombra, e escolha a proporção certa para YouTube, Instagram, Reels ou TikTok.
+      Catorze fundos prontos, gradientes e cores próprios ou uma imagem sua com desfoque. Ajuste margem, cantos, borda interna, sombra e correção de cor, e escolha a proporção certa para YouTube, Instagram, Reels ou TikTok. Salve o visual em <b>predefinições</b> para reaproveitar nos próximos projetos.
     </td>
     <td width="50%" valign="top">
       <h3>Exporte para qualquer lugar</h3>
-      <b>MP4</b> ou <b>GIF</b>, em 720p, 1080p, 1440p ou 4K, a 30 ou 60 fps. O que você vê na prévia é exatamente o que sai no arquivo: o mesmo motor desenha a prévia e a exportação.
+      <b>MP4</b> (H.264 ou HEVC) ou <b>GIF</b>, em 720p, 1080p, 1440p ou 4K, a 24, 30 ou 60 fps, ou só o quadro atual como imagem. O que você vê na prévia é exatamente o que sai no arquivo: o mesmo motor desenha a prévia e a exportação.
     </td>
   </tr>
 </table>
@@ -109,15 +121,15 @@
   <tr>
     <td width="33%" valign="top">
       <h4>🎬 Captura</h4>
-      Tela · Janela · Área · Microfone · Áudio do sistema · Contagem regressiva · Rastreio de mouse e cliques · Ícone na bandeja do sistema · Vários monitores · Encoders NVENC, AMF, Quick Sync e libx264
+      Tela · Janela · Área · Microfone · Áudio do sistema · Webcam · Contagem regressiva · Pausar e recomeçar · Notas do apresentador · Rastreio de mouse, cliques e teclas · Importar vídeo · Ícone na bandeja do sistema · Vários monitores · Encoders NVENC, AMF, Quick Sync e libx264
     </td>
     <td width="33%" valign="top">
       <h4>✂️ Edição</h4>
-      Zooms automáticos e manuais · Zoom seguindo o mouse ou fixo · Cortes e trechos · Desfazer/refazer · Timeline com zoom · Cursor suavizado · Onda e pulso no clique · Três perfis de câmera
+      Zooms automáticos e manuais · Zoom seguindo o mouse, fixo ou lupa · Cortes, trechos e velocidade · Máscaras de desfoque e destaque · Desfazer/refazer · Timeline com zoom · Cursor suavizado · Onda, som e pulso no clique · Atalhos na tela · Redução de ruído e música · Paleta de comandos
     </td>
     <td width="33%" valign="top">
       <h4>📦 Saída</h4>
-      MP4 (H.264) e GIF · 720p a 4K · 30 e 60 fps · Fundos e imagem própria · Margem, cantos e sombra · 16:9, 4:3, 1:1 e 9:16 · Biblioteca de projetos com miniaturas
+      MP4 (H.264 ou HEVC), GIF e quadro avulso · 720p a 4K · 24, 30 e 60 fps · Fundos, gradientes e imagem própria · Margem, cantos, borda e sombra · Correção de cor · Proporções original, 16:9, 4:3, 1:1, 4:5, 3:4, 9:16 e livre · Predefinições · Biblioteca de projetos com busca e miniaturas
     </td>
   </tr>
 </table>
@@ -130,15 +142,23 @@
 |---|---|
 | <kbd>Espaço</kbd> | Reproduzir / pausar |
 | <kbd>←</kbd> <kbd>→</kbd> | Avançar ou voltar (<kbd>Shift</kbd> para pulos maiores) |
+| <kbd>,</kbd> <kbd>.</kbd> | Voltar ou avançar um quadro |
+| <kbd>Home</kbd> / <kbd>End</kbd> | Ir para o início / fim |
+| <kbd>L</kbd> | Repetir em loop |
 | <kbd>S</kbd> | Dividir o trecho na posição atual |
-| <kbd>Delete</kbd> | Apagar o zoom ou trecho selecionado |
+| <kbd>Z</kbd> | Adicionar um zoom na posição atual |
+| <kbd>M</kbd> | Adicionar uma máscara na posição atual |
+| <kbd>Delete</kbd> | Apagar o zoom, trecho ou máscara selecionado |
 | <kbd>Ctrl</kbd> + <kbd>Z</kbd> / <kbd>Ctrl</kbd> + <kbd>Y</kbd> | Desfazer / refazer |
 | <kbd>Ctrl</kbd> + <kbd>+</kbd> / <kbd>Ctrl</kbd> + <kbd>-</kbd> | Zoom da timeline |
+| <kbd>Ctrl</kbd> + <kbd>K</kbd> | Paleta de comandos |
+| <kbd>Ctrl</kbd> + <kbd>E</kbd> | Exportar |
+| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>C</kbd> | Copiar o quadro atual |
 | <kbd>Esc</kbd> | Fechar menus ou a barra de gravação |
 
 ## Por baixo do capô
 
-- **Captura nativa:** a tela é gravada pelo `ddagrab` (Desktop Duplication) do ffmpeg, que deixa o cursor do sistema fora do vídeo. O encoder de hardware é detectado na inicialização, com `libx264` como reserva.
+- **Captura nativa:** a tela é gravada pelo `gfxcapture` (Windows Graphics Capture) do ffmpeg 8+, que deixa o cursor do sistema fora do vídeo mesmo com ponteiros grandes ou personalizados; o `ddagrab` (Desktop Duplication) fica como reserva. O ffmpeg vem junto com o app, e o encoder de hardware é detectado na inicialização, com `libx264` como reserva.
 - **Mouse e cliques:** o [`uiohook-napi`](https://github.com/SnosMe/uiohook-napi) registra o mouse globalmente durante a gravação, sincronizado com o início do vídeo.
 - **Motor de movimento:** câmera e cursor são guiados por molas amortecidas (massa, rigidez e amortecimento), simuladas uma vez sobre toda a timeline a 240 Hz. Por ser determinística, a simulação mostra o mesmo movimento ao arrastar, na prévia e na exportação.
 - **Um só renderizador:** a mesma função `drawFrame` desenha cada quadro no canvas da prévia e no canvas da exportação.
@@ -167,8 +187,10 @@ Outros comandos:
 
 ```sh
 npm run typecheck  # checa os tipos do TypeScript
-npm run dist       # gera o instalador do Windows em release/
+npm run dist       # baixa o ffmpeg para vendor/ e gera o instalador do Windows em release/
 ```
+
+Em desenvolvimento, o app usa o ffmpeg de `vendor/ffmpeg.exe` e, se ele não estiver lá, o do `ffmpeg-static` (versão 6, sem Windows Graphics Capture). Rode `npm run fetch:ffmpeg` uma vez para ter a captura completa.
 
 > [!IMPORTANT]
 > **Status:** o Zinc Studio está em alfa. Ele funciona para gravar, editar e exportar no dia a dia,
@@ -204,8 +226,8 @@ O Zinc Studio é distribuído sob a licença [MIT](LICENSE).
 Copyright (c) 2026 Adriano Abreu.
 
 Usa [Electron](https://www.electronjs.org/), [React](https://react.dev/), [Vite](https://vite.dev/),
-[ffmpeg-static](https://github.com/eugeneware/ffmpeg-static) e [uiohook-napi](https://github.com/SnosMe/uiohook-napi),
-cada um sob a sua própria licença. O FFmpeg é distribuído sob a GPL/LGPL.
+[FFmpeg](https://ffmpeg.org/) (builds de [gyan.dev](https://www.gyan.dev/ffmpeg/builds/)), [uiohook-napi](https://github.com/SnosMe/uiohook-napi)
+e [koffi](https://koffi.dev/), cada um sob a sua própria licença. O FFmpeg é distribuído sob a GPL/LGPL.
 
 <sub>Screen Studio é uma marca de seus respectivos donos. O Zinc Studio é um projeto independente e open source, sem afiliação, patrocínio ou endosso do Screen Studio; o nome é usado apenas para descrever o fluxo de trabalho que serviu de inspiração.</sub>
 
