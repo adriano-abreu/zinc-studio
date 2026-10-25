@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { formatTime } from './format';
+import { formatSpan, formatTime } from './format';
 import { Icon } from './icons';
-import { editedTime, keptLength, MIN_SEGMENT, segLength, segmentAt, sourceTime } from './segments';
+import { editedTime, keptLength, mergeWith, MIN_SEGMENT, segLength, segmentAt, sourceTime } from './segments';
 import type { ClickSample, Edits, Mask, Segment, Zoom } from './types';
 
 export type Selection = { kind: 'zoom' | 'segment' | 'mask'; id: string } | null;
@@ -183,6 +183,18 @@ export function Timeline(props: Props) {
     return { seg: s, at };
   });
 
+  // A scissors pin wherever something was cut: trimmed ends and every seam between pieces.
+  // Double-clicking one brings back what was cut there.
+  type Cut = { key: string; at: number; restore: () => Segment[] | null };
+  const cuts: Cut[] = [];
+  if (segs.length) {
+    const first = segs[0];
+    const last = segs[segs.length - 1];
+    if (first.start > 0.05) cuts.push({ key: 'start', at: 0, restore: () => segs.map((o) => (o.id === first.id ? { ...o, start: 0 } : o)) });
+    laidOut.slice(1).forEach(({ seg, at }) => cuts.push({ key: seg.id, at, restore: () => mergeWith(segs, seg.id, -1) }));
+    if (last.end < duration - 0.05) cuts.push({ key: 'end', at: total, restore: () => segs.map((o) => (o.id === last.id ? { ...o, end: duration } : o)) });
+  }
+
   const blocks = <T extends Block>(list: T[], kind: 'zoom' | 'mask', apply: (next: T[]) => void, label: (b: T) => React.ReactNode, disabled: (b: T) => boolean) =>
     list.map((b) => {
       const bs = ed(b.start);
@@ -232,10 +244,15 @@ export function Timeline(props: Props) {
             >
               {peaks && <Waveform peaks={peaks} duration={duration} start={s.start} end={s.end} />}
               <span className="clip-label">
-                <Icon name="scissors" size={12} /> {formatTime(segLength(s), true)}
-                {(s.speed ?? 1) !== 1 && <em className="clip-badge">{s.speed}×</em>}
-                {(s.volume ?? 1) === 0 && <em className="clip-badge">mudo</em>}
-                {s.hideCursor && <em className="clip-badge">sem cursor</em>}
+                <span className="clip-title">Clipe</span>
+                <span className="clip-meta">
+                  {formatSpan(segLength(s))}
+                  <span className="clip-speed">
+                    <Icon name="timer" size={11} /> {s.speed ?? 1}×
+                  </span>
+                  {(s.volume ?? 1) === 0 && <em className="clip-badge">mudo</em>}
+                  {s.hideCursor && <em className="clip-badge">sem cursor</em>}
+                </span>
               </span>
               <div className="handle left" onPointerDown={(e) => trimEdge(e, s, 'start')} />
               <div className="handle right" onPointerDown={(e) => trimEdge(e, s, 'end')} />
@@ -246,6 +263,28 @@ export function Timeline(props: Props) {
             .map((c, i) => (
               <span key={i} className="click-mark" style={{ left: pct(ed(c.t)) }} />
             ))}
+          {cuts.map((c) => (
+            <div
+              key={c.key}
+              className={`cut-pin ${c.key === 'start' ? 'at-start' : c.key === 'end' ? 'at-end' : ''}`}
+              style={{ left: pct(c.at) }}
+              title="Corte · dois cliques para desfazer"
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.stopPropagation();
+                onSeek(sourceTime(segs, c.at));
+              }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                const next = c.restore();
+                if (next) onSegments(next);
+              }}
+            >
+              <span className="cut-balloon">
+                <Icon name="scissors" size={10} />
+              </span>
+            </div>
+          ))}
         </div>
 
         <div
@@ -255,7 +294,12 @@ export function Timeline(props: Props) {
         >
           {blocks(edits.zooms, 'zoom', onZooms, (z) => (
             <>
-              <Icon name={z.kind === 'loupe' ? 'search' : 'zoom'} size={12} /> {z.scale.toFixed(1)}×{z.follow ? ' · auto' : ''}{z.instant ? ' · corte' : ''}
+              <span className="block-title">{z.kind === 'loupe' ? 'Lupa' : 'Zoom'}</span>
+              <span className="block-meta">
+                <Icon name="search" size={11} /> {+z.scale.toFixed(1)}×
+                <Icon name="mouse" size={11} /> {z.follow ? 'Auto' : 'Fixo'}
+                {z.instant && <> · corte</>}
+              </span>
             </>
           ), (z) => !!z.disabled)}
           {!edits.zooms.length && <span className="track-hint">Dois cliques para adicionar um zoom</span>}
@@ -268,7 +312,10 @@ export function Timeline(props: Props) {
         >
           {blocks(edits.masks, 'mask', onMasks, (m) => (
             <>
-              <Icon name={m.kind === 'blur' ? 'eye-off' : 'mask'} size={12} /> {m.kind === 'blur' ? 'Desfoque' : 'Destaque'}
+              <span className="block-title">Máscara</span>
+              <span className="block-meta">
+                <Icon name={m.kind === 'blur' ? 'eye-off' : 'mask'} size={11} /> {m.kind === 'blur' ? 'Desfoque' : 'Destaque'}
+              </span>
             </>
           ), (m) => !!m.disabled)}
           {!edits.masks.length && <span className="track-hint">Dois cliques para adicionar uma máscara (desfoque ou destaque)</span>}
@@ -282,20 +329,20 @@ export function Timeline(props: Props) {
   );
 }
 
-/** Audio peaks of one segment's source range, drawn as a mirrored bar graph. */
+/** Audio peaks of one segment's source range, drawn as bars rising from the bottom. */
 function Waveform({ peaks, duration, start, end }: { peaks: Float32Array; duration: number; start: number; end: number }) {
   const d = useMemo(() => {
     const a = Math.floor((start / duration) * peaks.length);
     const b = Math.max(a + 1, Math.ceil((end / duration) * peaks.length));
-    const n = Math.min(240, b - a);
+    const n = Math.min(600, b - a);
     let path = '';
     for (let i = 0; i < n; i++) {
       let m = 0;
       const from = a + Math.floor((i / n) * (b - a));
       const to = a + Math.floor(((i + 1) / n) * (b - a));
       for (let j = from; j < Math.max(to, from + 1); j++) m = Math.max(m, peaks[j] ?? 0);
-      const h = Math.max(0.5, m * 46);
-      path += `M${i + 0.5} ${50 - h}V${50 + h}`;
+      const h = Math.max(2, Math.sqrt(m) * 92);
+      path += `M${i + 0.15} 100V${100 - h}h0.7V100Z`;
     }
     return { path, n };
   }, [peaks, duration, start, end]);
