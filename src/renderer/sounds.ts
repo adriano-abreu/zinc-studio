@@ -1,43 +1,53 @@
-/**
- * A short mouse-click sound, synthesized (a filtered noise tick plus a low body), so the
- * same sound plays in the preview and gets mixed into the export.
- */
-let noise: AudioBuffer | null = null;
+import type { Zoom } from './types';
+import clickUrl from './media/click.wav';
+import whooshUrl from './media/whoosh.wav';
 
-export function playClick(ctx: AudioContext, dest: AudioNode, volume: number) {
-  if (volume <= 0) return;
-  if (!noise || noise.sampleRate !== ctx.sampleRate) {
-    noise = ctx.createBuffer(1, Math.round(ctx.sampleRate * 0.03), ctx.sampleRate);
-    const d = noise.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 4);
+/** Recorded sound effects, fetched once and decoded once per audio context. */
+const files = new Map<string, Promise<ArrayBuffer>>();
+const decoded = new WeakMap<BaseAudioContext, Map<string, Promise<AudioBuffer>>>();
+
+function loadSample(ctx: BaseAudioContext, url: string): Promise<AudioBuffer> {
+  let mine = decoded.get(ctx);
+  if (!mine) decoded.set(ctx, (mine = new Map()));
+  let buf = mine.get(url);
+  if (!buf) {
+    let data = files.get(url);
+    if (!data) files.set(url, (data = fetch(url).then((r) => r.arrayBuffer())));
+    // decodeAudioData detaches what it is given, so each context decodes its own copy.
+    buf = data.then((d) => ctx.decodeAudioData(d.slice(0)));
+    mine.set(url, buf);
   }
-  const t = ctx.currentTime;
-  const out = ctx.createGain();
-  out.gain.value = volume * 0.9;
-  out.connect(dest);
-
-  const tick = ctx.createBufferSource();
-  tick.buffer = noise;
-  const band = ctx.createBiquadFilter();
-  band.type = 'bandpass';
-  band.frequency.value = 3200;
-  band.Q.value = 0.9;
-  tick.connect(band).connect(out);
-  tick.start(t);
-
-  const body = ctx.createOscillator();
-  body.frequency.setValueAtTime(180, t);
-  body.frequency.exponentialRampToValueAtTime(70, t + 0.04);
-  const env = ctx.createGain();
-  env.gain.setValueAtTime(0.5, t);
-  env.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
-  body.connect(env).connect(out);
-  body.start(t);
-  body.stop(t + 0.06);
+  return buf;
 }
+
+function playSample(ctx: AudioContext, dest: AudioNode, url: string, volume: number) {
+  if (volume <= 0) return;
+  loadSample(ctx, url).then((buf) => {
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const out = ctx.createGain();
+    out.gain.value = volume;
+    src.connect(out).connect(dest);
+    src.start();
+  });
+}
+
+/** Decode the sounds that are switched on ahead of time, so the first one is not late. */
+export function loadSounds(ctx: BaseAudioContext, on: { click: boolean; zoom: boolean }) {
+  return Promise.all([on.click && loadSample(ctx, clickUrl), on.zoom && loadSample(ctx, whooshUrl)]);
+}
+
+/** The mouse-click sound. */
+export const playClick = (ctx: AudioContext, dest: AudioNode, volume: number) => playSample(ctx, dest, clickUrl, volume);
+
+/** The "whoosh" for zooming in. */
+export const playWhoosh = (ctx: AudioContext, dest: AudioNode, volume: number) => playSample(ctx, dest, whooshUrl, volume);
 
 /** Clicks whose time falls in (from, to], for firing sounds as playback passes them. */
 export function clicksBetween<T extends { t: number }>(clicks: T[], from: number, to: number): T[] {
   if (to <= from || to - from > 0.5) return [];
   return clicks.filter((c) => c.t > from && c.t <= to);
 }
+
+/** Moments a zoom begins, as cues for `clicksBetween`. */
+export const zoomCues = (zooms: Zoom[]) => zooms.filter((z) => !z.disabled).map((z) => ({ t: z.start }));

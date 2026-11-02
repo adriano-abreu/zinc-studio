@@ -172,14 +172,14 @@ export function drawFrame(f: FrameInput) {
     h: c.h * (video.videoHeight || 1080),
   };
   const L = layout(W, H, edits, src.w, src.h);
-  const cam = f.flat ? { s: 1, x: 0.5, y: 0.5 } : cameraAt(camera, t);
+  const cam = f.flat ? { s: 1, x: 0.5, y: 0.5, r: 0 } : cameraAt(camera, t);
 
   // Motion blur: when the camera moves fast, average a few sub-frames across a short shutter.
   const samples: CameraFrame[] = [cam];
   if (edits.motionBlur && !f.flat) {
     const a = cameraAt(camera, t - 1 / 90);
     const b = cameraAt(camera, t + 1 / 90);
-    const moved = Math.abs(b.s - a.s) + Math.hypot(b.x - a.x, b.y - a.y) * cam.s;
+    const moved = Math.abs(b.s - a.s) + Math.hypot(b.x - a.x, b.y - a.y) * cam.s + Math.abs(b.r - a.r);
     if (moved > 0.003) {
       samples.length = 0;
       for (let i = 0; i < 5; i++) samples.push(cameraAt(camera, t + (i / 4 - 0.5) / 45));
@@ -190,12 +190,63 @@ export function drawFrame(f: FrameInput) {
   ctx.save();
   samples.forEach((s, i) => {
     ctx.globalAlpha = 1 / (i + 1);
-    drawScene(f, L, src, s, frame);
+    if (Math.abs(s.r) < 1e-4) drawScene(f, L, src, s, frame);
+    else {
+      const flat = sceneCanvas(W, H);
+      drawScene({ ...f, ctx: flat }, L, src, s, frame);
+      drawTurned(ctx, flat.canvas, W, H, s.r);
+    }
   });
   ctx.restore();
 
   drawWebcam(f, cam.s);
   drawKeys(f, L.unit);
+}
+
+let scene: CanvasRenderingContext2D | null = null;
+
+/** An offscreen canvas to draw a turned (perspective) shot on before warping it. */
+function sceneCanvas(W: number, H: number): CanvasRenderingContext2D {
+  if (!scene || scene.canvas.width !== W || scene.canvas.height !== H) {
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    scene = c.getContext('2d', { alpha: false })!;
+  }
+  scene.setTransform(1, 0, 0, 1, 0, 0);
+  return scene;
+}
+
+/** Distance from the eye to the picture, in canvas widths: smaller means stronger perspective. */
+const EYE = 1;
+
+/**
+ * Draw `src` as if the picture were turned by `yaw` around its vertical axis (positive:
+ * the left side comes closer and grows, the right side recedes). Canvas 2D has no
+ * perspective, so the output is painted column by column, each column scaled by its
+ * depth; the result is enlarged just enough to still cover the whole canvas.
+ */
+function drawTurned(ctx: CanvasRenderingContext2D, src: HTMLCanvasElement, W: number, H: number, yaw: number) {
+  const d = EYE * W;
+  const sin = Math.sin(yaw);
+  const cos = Math.cos(yaw);
+  // Depth factor of the far edge sets how much to enlarge so the trapezoid fills the canvas.
+  const far = d / (d + (W / 2) * Math.abs(sin));
+  const k = 1 / (cos * far);
+  // Canvas column (relative to the centre, before enlarging) -> picture column.
+  const back = (xs: number) => (xs * d) / (d * cos - xs * sin);
+  const step = Math.max(2, Math.round(W / 640));
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  for (let x = 0; x < W; x += step) {
+    const a = back((x - W / 2) / k);
+    const b = back((x + step - W / 2) / k);
+    const depth = d / (d + ((a + b) / 2) * sin);
+    const h = H * depth * k;
+    // One extra pixel of overlap keeps seams from showing between columns.
+    ctx.drawImage(src, a + W / 2, 0, Math.max(0.5, b - a), H, x, (H - h) / 2, step + 1, h);
+  }
+  ctx.restore();
 }
 
 function drawScene(f: FrameInput, L: Layout, src: { x: number; y: number; w: number; h: number }, cam: CameraFrame, frame: CanvasImageSource) {

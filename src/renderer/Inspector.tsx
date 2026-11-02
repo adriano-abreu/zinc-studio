@@ -345,6 +345,8 @@ function MotionTab({ edits, project, set, setLook, onAutoZooms }: LookProps & { 
             <Icon name="trash" /> Remover todos
           </button>
         </div>
+        <Toggle label="Som no zoom" checked={edits.zoomSound} onChange={(v) => setLook({ zoomSound: v })} hint="Um whoosh toda vez que um zoom começa" />
+        {edits.zoomSound && <Slider label="Volume" value={edits.zoomVolume} min={0} max={1} step={0.05} onChange={(v) => setLook({ zoomVolume: v })} format={pctf} />}
         <p className="muted small">Dê dois cliques na faixa de zoom para criar um. Clique com o botão direito num zoom para mais opções.</p>
       </Section>
     </>
@@ -486,6 +488,12 @@ function ZoomPanel({ zoom, project, zoomActions: a, onCloseSelection }: Props & 
         <Slider label="Intensidade" value={zoom.scale} min={1.1} max={zoom.kind === 'loupe' ? 4 : 3.5} step={0.05} onChange={(v) => a.update({ scale: v })} format={(v) => `${v.toFixed(2)}×`} />
         {project.tracked && <Toggle label="Seguir o mouse" checked={zoom.follow} onChange={(v) => a.update({ follow: v })} />}
         {!zoom.follow && <p className="muted small">Clique ou arraste no vídeo para escolher o ponto de foco.</p>}
+        {zoom.kind !== 'loupe' && (
+          <>
+            <Segmented label="Inclinação" value={zoom.tilt ?? 'none'} options={[['left', 'Esquerda'], ['none', 'Reta'], ['right', 'Direita']] as const} onChange={(v) => a.update({ tilt: v === 'none' ? undefined : v })} />
+            {zoom.tilt && <p className="muted small">Perspectiva 3D: o lado {zoom.tilt === 'left' ? 'esquerdo' : 'direito'} fica maior e o outro se afasta.</p>}
+          </>
+        )}
         <Toggle label="Sem animação" checked={!!zoom.instant} onChange={(v) => a.update({ instant: v })} hint="Entra e sai do zoom num corte seco" />
         <Toggle label="Ativo" checked={!zoom.disabled} onChange={(v) => a.update({ disabled: !v })} />
       </Section>

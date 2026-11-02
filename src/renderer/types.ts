@@ -17,6 +17,8 @@ export type Zoom = {
   kind?: 'camera' | 'loupe';
   /** Jump straight in and out, without the spring animation. */
   instant?: boolean;
+  /** Turn the shot in perspective while zoomed in: the named side comes closer and grows (camera zooms only). */
+  tilt?: 'left' | 'right';
   disabled?: boolean;
 };
 
@@ -109,6 +111,9 @@ export type Look = {
   clickPunch: boolean;
   clickSound: boolean;
   clickVolume: number;
+  /** A whoosh each time a zoom starts. */
+  zoomSound: boolean;
+  zoomVolume: number;
   /** Only for recordings without the system cursor, where the editor draws it. */
   cursorMotion: CursorMotion;
   cursorSize: number;
