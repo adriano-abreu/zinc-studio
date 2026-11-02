@@ -9,7 +9,7 @@ import { loadPresets, lookOf, savePresets, startingLook } from './look';
 import { autoZooms, DEFAULT_ZOOM, finishCursor, removeShakes, simulateCamera, smoothCursor } from './motion';
 import { aspectRatio, drawFrame, layout, outputSize, type FrameInput, type Layout } from './render';
 import { canJoin, editedTime, joinWith, keptLength, migrateEdits, segmentAt, segmentFrom, segmentsAround, sourceTime, splitAt } from './segments';
-import { clicksBetween, playClick } from './sounds';
+import { clicksBetween, loadSounds, playClick, playWhoosh, zoomCues } from './sounds';
 import { StageOverlay } from './StageOverlay';
 import { MAX_SCALE, Timeline, type Selection } from './Timeline';
 import type { Edits, Look, Mask, Project, Segment, Zoom } from './types';
@@ -95,6 +95,11 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
   const exportSignal = useRef({ cancelled: false });
   const audioCtx = useRef<AudioContext | null>(null);
   const lastClickT = useRef(0);
+
+  // Decode the click and zoom sounds ahead of time, so the first one is not late.
+  useEffect(() => {
+    if (edits?.clickSound || edits?.zoomSound) loadSounds((audioCtx.current ??= new AudioContext()), { click: edits.clickSound, zoom: edits.zoomSound });
+  }, [edits?.clickSound, edits?.zoomSound]);
 
   // ---------- load ----------
   useEffect(() => {
@@ -374,6 +379,10 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
         if (edits.clickSound && project && t > lastClickT.current) {
           const ctx = (audioCtx.current ??= new AudioContext());
           for (const _ of clicksBetween(project.clicks, lastClickT.current, t)) playClick(ctx, ctx.destination, edits.clickVolume);
+        }
+        if (edits.zoomSound && t > lastClickT.current) {
+          const ctx = (audioCtx.current ??= new AudioContext());
+          for (const _ of clicksBetween(zoomCues(edits.zooms), lastClickT.current, t)) playWhoosh(ctx, ctx.destination, edits.zoomVolume);
         }
         lastClickT.current = t;
         syncSide(t, true);

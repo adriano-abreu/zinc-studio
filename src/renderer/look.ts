@@ -25,6 +25,8 @@ export const DEFAULT_LOOK: Look = {
   clickPunch: false,
   clickSound: false,
   clickVolume: 0.6,
+  zoomSound: false,
+  zoomVolume: 0.5,
   cursorMotion: 'smooth',
   cursorSize: 1,
   cursorStyle: 'arrow-dark',
