@@ -8,7 +8,8 @@ import type { ClickSample, CursorMotion, CursorSample, Edits, MotionPreset, Zoom
  * scrubbing, preview and export always show the exact same motion.
  */
 
-export type CameraFrame = { s: number; x: number; y: number };
+/** `r` turns the picture in perspective (radians around its vertical axis); positive brings the left side closer. */
+export type CameraFrame = { s: number; x: number; y: number; r: number };
 type Spring = { mass: number; stiffness: number; damping: number };
 
 const SIM_DT = 1 / 240;
@@ -27,6 +28,8 @@ const ZOOM_FILL_GAP = 2.5;
 const ZOOM_IGNORE_TAIL = 1; // clicks this close to the end do not zoom
 const ZOOM_END_MARGIN = 0.8; // and zooms are released this long before the end
 export const DEFAULT_ZOOM = 2;
+/** How far a tilted zoom turns the picture. */
+const TILT = (22 * Math.PI) / 180;
 
 // Camera springs. "smooth" barely settles past critical damping (no overshoot);
 // "snappy" settles faster with a hint of follow-through.
@@ -211,6 +214,8 @@ export function simulateCamera(
   let y = 0.5;
   let vx = 0;
   let vy = 0;
+  let r = 0;
+  let vr = 0;
   let tx = 0.5;
   let ty = 0.5;
   let activeZoom: Zoom | null = null;
@@ -252,6 +257,7 @@ export function simulateCamera(
       }
     }
     const targetScale = (z ? z.scale : 1) * (1 + bump);
+    const targetRoll = z?.tilt === 'left' ? TILT : z?.tilt === 'right' ? -TILT : 0;
 
     if (z && z.follow) {
       // Follow a point slightly ahead in time: the camera starts moving as the hand does.
@@ -267,25 +273,26 @@ export function simulateCamera(
     }
 
     if (snap) {
-      [s, x, y, vs, vx, vy] = [targetScale, tx, ty, 0, 0, 0];
+      [s, x, y, r, vs, vx, vy, vr] = [targetScale, tx, ty, targetRoll, 0, 0, 0, 0];
     } else {
       [s, vs] = step(sp, s, vs, targetScale, SIM_DT);
       [x, vx] = step(sp, x, vx, tx, SIM_DT);
       [y, vy] = step(sp, y, vy, ty, SIM_DT);
+      [r, vr] = step(sp, r, vr, targetRoll, SIM_DT);
     }
 
-    if (i % every === 0) frames.push({ s, x, y });
+    if (i % every === 0) frames.push({ s, x, y, r });
   }
   return frames;
 }
 
 export function cameraAt(frames: CameraFrame[], t: number): CameraFrame {
-  if (!frames.length) return { s: 1, x: 0.5, y: 0.5 };
+  if (!frames.length) return { s: 1, x: 0.5, y: 0.5, r: 0 };
   const f = t / SAMPLE_DT;
   const i = Math.max(0, Math.min(frames.length - 1, Math.floor(f)));
   const j = Math.min(frames.length - 1, i + 1);
   const k = Math.min(1, Math.max(0, f - i));
   const a = frames[i];
   const b = frames[j];
-  return { s: a.s + (b.s - a.s) * k, x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+  return { s: a.s + (b.s - a.s) * k, x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, r: a.r + (b.r - a.r) * k };
 }

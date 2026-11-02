@@ -2,7 +2,7 @@ import type { DragPatch } from './dragfix';
 import type { CameraFrame } from './motion';
 import { aspectRatio, drawFrame, outputSize, type FrameInput } from './render';
 import { editedTime, keptLength } from './segments';
-import { clicksBetween, playClick } from './sounds';
+import { clicksBetween, loadSounds, playClick, playWhoosh, zoomCues } from './sounds';
 import type { ClickSample, Crop, CursorSample, Edits, EncodeOptions, ExportFormat, KeySample } from './types';
 
 export type ExportOptions = { format: ExportFormat; height: number; fps: number; quality: EncodeOptions['quality']; gifLoop: boolean };
@@ -58,11 +58,13 @@ export async function exportVideo(a: Args): Promise<string | null> {
   const webcam = a.webcamUrl ? await mediaElement(a.webcamUrl, true) : null;
 
   // Route audio into the recording only (not the speakers); a gain node carries the
-  // per-segment volume, and click sounds are mixed in on the same destination.
+  // per-segment volume, and click and zoom sounds are mixed in on the same destination.
   const audioCtx = new AudioContext();
   const dest = audioCtx.createMediaStreamDestination();
   const gain = audioCtx.createGain();
   audioCtx.createMediaElementSource(video).connect(gain).connect(dest);
+
+  await loadSounds(audioCtx, { click: edits.clickSound, zoom: edits.zoomSound });
 
   const stream = canvas.captureStream(opts.fps);
   dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
@@ -117,6 +119,7 @@ export async function exportVideo(a: Args): Promise<string | null> {
             return;
           }
           if (edits.clickSound) clicksBetween(a.clicks, last, meta.mediaTime).forEach(() => playClick(audioCtx, dest, edits.clickVolume));
+          if (edits.zoomSound) clicksBetween(zoomCues(edits.zooms), last, meta.mediaTime).forEach(() => playWhoosh(audioCtx, dest, edits.zoomVolume));
           last = meta.mediaTime;
           render(meta.mediaTime);
           a.onProgress('Renderizando', Math.min(1, editedTime(edits.segments, meta.mediaTime) / length) * 0.8);
