@@ -79,6 +79,10 @@ export function Home({ onOpen, error }: { onOpen: (id: string) => void; error: s
           <span className="brand-mark" />
           Zinc Studio
         </div>
+        <span className="transport-fill" />
+        <button className="icon-btn" title="Configurações (Ctrl+,)" onClick={() => window.zinc.openSettings()}>
+          <Icon name="settings" />
+        </button>
       </header>
 
       <main className="home-body">
