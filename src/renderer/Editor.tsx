@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CommandPalette, ConfirmDialog, ContextMenu, type Command, type ConfirmState, type MenuItem, type MenuState } from './controls';
 import { extractDragPatches, type DragPatch } from './dragfix';
-import { DEFAULT_EXPORT, exportVideo, renderStill, type ExportOptions } from './exporter';
+import { exportVideo, loadExportOptions, renderStill, saveExportOptions, type ExportOptions } from './exporter';
 import { formatTime } from './format';
 import { Icon } from './icons';
 import { Inspector, type Tab } from './Inspector';
@@ -11,29 +11,21 @@ import { aspectRatio, drawFrame, layout, outputSize, type FrameInput, type Layou
 import { canJoin, editedTime, joinWith, keptLength, migrateEdits, segmentAt, segmentFrom, segmentsAround, sourceTime, splitAt } from './segments';
 import { clicksBetween, loadSounds, playClick, playWhoosh, zoomCues } from './sounds';
 import { StageOverlay } from './StageOverlay';
+import { loadPrefs } from './prefs';
 import { MAX_SCALE, Timeline, type Selection } from './Timeline';
-import type { Edits, Look, Mask, Project, Segment, Zoom } from './types';
+import type { Edits, Look, Mask, Project, QuickRequest, Segment, Zoom } from './types';
 
 const SKIP = 5;
 const FRAME = 1 / 60;
-const EXPORT_KEY = 'zinc.export';
 
 function defaultEdits(p: Project, duration: number): Edits {
   return {
     ...startingLook(),
     segments: segmentsAround(p.pauses, duration),
-    zooms: p.tracked ? autoZooms(p.clicks, duration) : [],
+    zooms: p.tracked && loadPrefs().autoZoom ? autoZooms(p.clicks, duration) : [],
     masks: [],
     music: null,
   };
-}
-
-function loadExportOptions(): ExportOptions {
-  try {
-    return { ...DEFAULT_EXPORT, ...JSON.parse(localStorage.getItem(EXPORT_KEY) ?? '{}') };
-  } catch {
-    return DEFAULT_EXPORT;
-  }
 }
 
 /** Peak level of the audio track in fixed-size buckets over the whole source. */
@@ -61,7 +53,15 @@ async function audioPeaks(buf: ArrayBuffer, buckets = 4000): Promise<Float32Arra
 
 const blobUrl = (buf: ArrayBuffer, type: string) => URL.createObjectURL(new Blob([buf], { type }));
 
-export function Editor({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+type EditorProps = {
+  projectId: string;
+  onClose: () => void;
+  /** An export asked for by the mini player, run as soon as the project is loaded. */
+  quickExport?: QuickRequest | null;
+  onQuickHandled?: () => void;
+};
+
+export function Editor({ projectId, onClose, quickExport, onQuickHandled }: EditorProps) {
   const [project, setProject] = useState<Project | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [webcamUrl, setWebcamUrl] = useState<string | null>(null);
@@ -590,14 +590,11 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
     setToast({ text: 'Quadro copiado para a área de transferência.' });
   };
 
-  async function runExport(opts: ExportOptions) {
+  async function runExport(opts: ExportOptions, quickOut?: string) {
+    const quick = !!quickOut;
     if (!project || !edits || !videoUrl) return;
-    try {
-      localStorage.setItem(EXPORT_KEY, JSON.stringify(opts));
-    } catch {
-      /* storage unavailable */
-    }
-    const out = await window.zinc.chooseExport(safeName, opts.format);
+    if (!quick) saveExportOptions(opts);
+    const out = quickOut ?? (await window.zinc.chooseExport(safeName, opts.format));
     if (!out) return;
     setShowExport(false);
     videoRef.current?.pause();
@@ -624,16 +621,32 @@ export function Editor({ projectId, onClose }: { projectId: string; onClose: () 
         dragPatches,
         trackedCursor: project.cursor,
         sourceAspect,
-        onProgress: (stage, progress) => setExporting({ stage, progress }),
+        onProgress: (stage, progress) => {
+          setExporting({ stage, progress });
+          if (quick) window.zinc.quickReport('progress', { stage, progress });
+        },
         signal: exportSignal.current,
       });
-      setToast(path ? { text: 'Exportado.', path } : { text: 'Exportação cancelada.' });
+      if (quick) window.zinc.quickReport('done', { out: path ?? null });
+      else setToast(path ? { text: 'Exportado.', path } : { text: 'Exportação cancelada.' });
     } catch (err) {
-      setNotice({ title: 'Falha ao exportar', message: err instanceof Error ? err.message : String(err) });
+      const message = err instanceof Error ? err.message : String(err);
+      if (quick) window.zinc.quickReport('done', { out: null, error: message });
+      else setNotice({ title: 'Falha ao exportar', message });
     } finally {
       setExporting(null);
     }
   }
+
+  // Quick export from the mini player: waits for the project to finish loading.
+  const quickBusy = useRef(false);
+  useEffect(() => {
+    if (!quickExport || !project || !edits || !videoUrl || quickBusy.current) return;
+    quickBusy.current = true;
+    onQuickHandled?.();
+    runExport(quickExport.opts, quickExport.out).finally(() => (quickBusy.current = false));
+  });
+  useEffect(() => window.zinc.onQuickCancel(() => (exportSignal.current.cancelled = true)), []);
 
   // ---------- menus ----------
   const itemMenu = (sel: NonNullable<Selection>): MenuItem[] => {
