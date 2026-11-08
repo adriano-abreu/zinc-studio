@@ -80,8 +80,22 @@ async function monitorFor(ffmpeg: string, display: Display, order: number): Prom
 
 // Hardware encoders keep the CPU free while recording; libx264 is the fallback.
 let encoder: Promise<string[]> | null = null;
+const SOFTWARE_ENCODER = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18'];
+let hardwareEncoding = true;
+
+/** Settings → Advanced: record with libx264 even when a GPU encoder works. */
+export function setHardwareEncoding(on: boolean) {
+  hardwareEncoding = on;
+}
+
+/** The encoder the next recording will use (for the diagnostics report). */
+export async function encoderInUse(ffmpeg: string): Promise<string> {
+  const args = await pickEncoder(ffmpeg);
+  return args[args.indexOf('-c:v') + 1];
+}
 
 function pickEncoder(ffmpeg: string): Promise<string[]> {
+  if (!hardwareEncoding) return Promise.resolve(SOFTWARE_ENCODER);
   encoder ??= (async () => {
     const candidates: string[][] = [
       ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', '19', '-b:v', '0'],
@@ -92,7 +106,7 @@ function pickEncoder(ffmpeg: string): Promise<string[]> {
       const { code } = await run(ffmpeg, ['-f', 'lavfi', '-i', 'color=s=640x360:r=30', '-frames:v', '5', '-pix_fmt', 'nv12', ...c, '-f', 'null', '-']);
       if (code === 0) return c;
     }
-    return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18'];
+    return SOFTWARE_ENCODER;
   })();
   return encoder;
 }

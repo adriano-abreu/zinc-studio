@@ -190,6 +190,7 @@ export type RecordRequest = {
   systemAudio: boolean;
   countdown: number;
   highlightArea: boolean;
+  cameraHeight?: number;
 };
 
 export type RecordStart = {
@@ -201,8 +202,39 @@ export type RecordStart = {
   crop: Crop | null;
   micId: string;
   cameraId: string;
+  /** Max webcam height, from Settings → Recording. */
+  cameraHeight: number;
   systemAudio: boolean;
   size: { width: number; height: number };
+};
+
+/** A quick export handed from the mini player to the editor in the (hidden) main window. */
+export type QuickRequest = { projectId: string; out: string; opts: import('./exporter').ExportOptions };
+
+export type ShortcutId = 'toolbar' | 'stop' | 'pause' | 'cancel';
+
+/** Settings kept by the main process (src/main/settings.ts). */
+export type AppSettings = {
+  launchAtLogin: boolean;
+  openOnLaunch: 'toolbar' | 'projects';
+  projectsDir: string | null;
+  pastProjectDirs: string[];
+  showRecordingBar: boolean;
+  exportDir: string | null;
+  showQuickExport: boolean;
+  alwaysKeepQuickProject: boolean;
+  hardwareEncoding: boolean;
+  gpuAcceleration: boolean;
+  shortcuts: Record<ShortcutId, string>;
+};
+
+export type SettingsState = {
+  settings: AppSettings;
+  defaults: { projectsDir: string; exportDir: string };
+  version: string;
+  isDev: boolean;
+  restartNeeded: boolean;
+  shortcutStatus: Record<ShortcutId, 'ok' | 'taken' | 'invalid'>;
 };
 
 export type ExportFormat = 'mp4' | 'hevc' | 'gif';
@@ -269,6 +301,31 @@ declare global {
       addWallpaperFolder(): Promise<void>;
       removeWallpaperFolder(dir: string): Promise<void>;
       loadWallpaper(file: string): Promise<string>;
+      openSettings(tab?: string): Promise<void>;
+      getSettings(): Promise<SettingsState>;
+      setSettings(patch: Partial<AppSettings>): Promise<SettingsState>;
+      chooseSettingsDir(kind: 'projects' | 'export'): Promise<SettingsState>;
+      defaultSettingsDir(kind: 'projects' | 'export'): Promise<SettingsState>;
+      openSettingsDir(kind: 'projects' | 'export' | 'data'): Promise<void>;
+      resetSettings(): Promise<SettingsState>;
+      copyDiagnostics(): Promise<string>;
+      relaunch(): Promise<void>;
+      suspendShortcuts(on: boolean): Promise<SettingsState['shortcutStatus'] | null>;
+      onSettingsChanged(fn: (state: SettingsState) => void): () => void;
+      onSettingsTab(fn: (tab: string) => void): () => void;
+      onBarTogglePause(fn: () => void): () => void;
+
+      projectRecorded(id: string | null): Promise<void>;
+      quickExport(projectId: string, name: string, kind: 'save' | 'copy', opts: unknown): Promise<string | null>;
+      quickCancel(): void;
+      quickEdit(): Promise<void>;
+      quickClose(projectId: string, keep: boolean): Promise<void>;
+      onQuickProgress(fn: (p: { stage: string; progress: number }) => void): () => void;
+      onQuickDone(fn: (r: { out: string | null; error?: string; copied?: boolean }) => void): () => void;
+      onQuickRun(fn: (req: QuickRequest) => void): () => void;
+      onQuickCancel(fn: () => void): () => void;
+      onProjectDiscard(fn: (id: string) => void): () => void;
+      quickReport(kind: 'progress' | 'done', data: unknown): void;
     };
   }
 }
