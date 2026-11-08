@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Icon } from './icons';
-import { loadPrefs, savePrefs, type CapturePrefs } from './prefs';
+import { loadPrefs, onPrefsChanged, savePrefs, type CapturePrefs } from './prefs';
 import type { Source } from './types';
 
 type Mode = 'screen' | 'window' | 'area' | null;
 type Popover = 'windows' | 'mic' | 'camera' | 'settings' | null;
 
 const BAR_HEIGHT = 84;
-const POPOVER_HEIGHT = { windows: 520, mic: 300, camera: 300, settings: 380 } as const;
+const POPOVER_HEIGHT = { windows: 520, mic: 300, camera: 300, settings: 420 } as const;
 
 /** Floating capture toolbar: pick what to record and the audio inputs. */
 export function Toolbar() {
@@ -32,6 +32,7 @@ export function Toolbar() {
       setCams(d.filter((x) => x.kind === 'videoinput'));
     });
     const off = window.zinc.onPickCancelled(() => setMode(null));
+    const offPrefs = onPrefsChanged(setPrefs);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Enter' && popover === 'windows' && picked) return record(picked);
       if (e.key !== 'Escape') return;
@@ -42,6 +43,7 @@ export function Toolbar() {
     window.addEventListener('keydown', onKey);
     return () => {
       off();
+      offPrefs();
       window.removeEventListener('keydown', onKey);
     };
   });
@@ -189,6 +191,16 @@ export function Toolbar() {
             Notas do apresentador…
           </button>
           <span className="menu-hint">As notas e a barra de controle não aparecem no vídeo.</span>
+          <div className="menu-sep" />
+          <button
+            className="menu-item"
+            onClick={() => {
+              open(null);
+              window.zinc.openSettings('recording');
+            }}
+          >
+            Configurações…
+          </button>
         </div>
       )}
 

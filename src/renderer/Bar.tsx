@@ -22,6 +22,9 @@ export function Bar() {
     setPaused(!paused);
   };
 
+  // Pause shortcut / tray menu, routed here because the bar owns the clock.
+  useEffect(() => window.zinc.onBarTogglePause(togglePause));
+
   const c = clock.current;
   const shown = ((paused ? c.pausedAt : now) - c.start - c.pausedFor) / 1000;
 

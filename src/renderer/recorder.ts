@@ -53,15 +53,23 @@ async function openAudio(cfg: RecordStart) {
 }
 
 /** The webcam, recorded on its own next to the screen; null when none was chosen. */
-async function openWebcam(cameraId: string) {
+async function openWebcam(cameraId: string, maxHeight: number) {
   if (!cameraId) return null;
   try {
+    // "ideal" at the max resolution: the camera picks its closest mode, never above it.
+    const height = maxHeight || 1080;
     const stream = await navigator.mediaDevices.getUserMedia({
-      video: { deviceId: { exact: cameraId }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+      video: {
+        deviceId: { exact: cameraId },
+        width: { ideal: Math.round((height * 16) / 9), max: Math.round((height * 16) / 9) },
+        height: { ideal: height, max: height },
+        frameRate: { ideal: 30 },
+      },
     });
+    const shot = stream.getVideoTracks()[0]?.getSettings().height ?? height;
     const chunks: Blob[] = [];
     const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm';
-    const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4_000_000 });
+    const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: shot > 1080 ? 16_000_000 : shot > 720 ? 8_000_000 : 4_000_000 });
     rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
     const started = new Promise<number>((resolve) => (rec.onstart = () => resolve(Date.now())));
     const stopped = new Promise<void>((resolve) => (rec.onstop = () => resolve()));
@@ -98,7 +106,7 @@ async function recordNative(cfg: RecordStart): Promise<Project | null | undefine
     audio?.close();
     return undefined;
   }
-  const cam = await openWebcam(cfg.cameraId);
+  const cam = await openWebcam(cfg.cameraId, cfg.cameraHeight);
 
   const chunks: Blob[] = [];
   let audioStartedAt = native.startedAt;
@@ -228,7 +236,7 @@ export async function record(cfg: RecordStart): Promise<Project | null> {
       window.zinc.recordingStarted(cfg.kind === 'window' ? '' : cfg.displayId, startedAt);
     };
     rec.start(1000);
-    const cam = await openWebcam(cfg.cameraId);
+    const cam = await openWebcam(cfg.cameraId, cfg.cameraHeight);
     await stopped;
     offStop();
     offCancel();

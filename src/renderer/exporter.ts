@@ -9,6 +9,45 @@ export type ExportOptions = { format: ExportFormat; height: number; fps: number;
 
 export const DEFAULT_EXPORT: ExportOptions = { format: 'mp4', height: 1080, fps: 60, quality: 'studio', gifLoop: true };
 
+/** The export dialog opens with these; Settings → Export edits them, and each export saves its own. */
+export const EXPORT_KEY = 'zinc.export';
+
+export function loadExportOptions(): ExportOptions {
+  try {
+    return { ...DEFAULT_EXPORT, ...JSON.parse(localStorage.getItem(EXPORT_KEY) ?? '{}') };
+  } catch {
+    return DEFAULT_EXPORT;
+  }
+}
+
+/** Quick export (mini player after a recording) has its own options, like in Settings → Export. */
+export const QUICK_KEY = 'zinc.quickExport';
+export const DEFAULT_QUICK: ExportOptions = { format: 'mp4', height: 720, fps: 60, quality: 'social', gifLoop: true };
+
+export function loadQuickOptions(): ExportOptions {
+  try {
+    return { ...DEFAULT_QUICK, ...JSON.parse(localStorage.getItem(QUICK_KEY) ?? '{}') };
+  } catch {
+    return DEFAULT_QUICK;
+  }
+}
+
+export function saveQuickOptions(opts: ExportOptions) {
+  try {
+    localStorage.setItem(QUICK_KEY, JSON.stringify(opts));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+export function saveExportOptions(opts: ExportOptions) {
+  try {
+    localStorage.setItem(EXPORT_KEY, JSON.stringify(opts));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 type Args = {
   projectId: string;
   videoUrl: string;
