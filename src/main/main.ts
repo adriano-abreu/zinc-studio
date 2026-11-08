@@ -4,6 +4,7 @@ import {
   clipboard,
   desktopCapturer,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
@@ -14,12 +15,14 @@ import {
   type Display,
 } from 'electron';
 import { spawn } from 'node:child_process';
-import { startNativeCapture, warmUpCapture, type NativeCapture } from './capture';
+import { encoderInUse, setHardwareEncoding, startNativeCapture, warmUpCapture, type NativeCapture } from './capture';
 import { hideCursorWhileMoving, initCursorHiding, releaseCursor, stopCursorHiding } from './hidecursor';
+import { DEFAULT_SETTINGS, saveSettings, settings, type Settings, type ShortcutId } from './settings';
 import { capturedRect, focusWindow, hwndOf, windowRect, type Rect } from './window';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 
 const isDev = !app.isPackaged;
@@ -33,8 +36,20 @@ let quitting = false;
 
 // ---------- paths ----------
 
-const projectsDir = () => path.join(app.getPath('userData'), 'projects');
-const projectDir = (id: string) => path.join(projectsDir(), id);
+const defaultProjectsDir = () => path.join(app.getPath('userData'), 'projects');
+/** Where new projects are created (Settings → Recording). */
+const projectsDir = () => settings().projectsDir ?? defaultProjectsDir();
+/** Every folder that may hold projects: the current one first, then the ones used before. */
+const projectRoots = () => [...new Set([projectsDir(), defaultProjectsDir(), ...settings().pastProjectDirs])];
+
+/** A project's folder, wherever it was saved; new ids land in the current projects folder. */
+function projectDir(id: string) {
+  for (const root of projectRoots()) {
+    const dir = path.join(root, id);
+    if (existsSync(dir)) return dir;
+  }
+  return path.join(projectsDir(), id);
+}
 
 /** The bundled ffmpeg (scripts/fetch-ffmpeg.mjs), which has Windows Graphics Capture;
  *  in development ffmpeg-static is the fallback when it was not fetched yet. */
@@ -288,6 +303,8 @@ type RecordRequest = {
   systemAudio: boolean;
   countdown: number;
   highlightArea: boolean;
+  /** Max webcam height (Settings → Recording). */
+  cameraHeight?: number;
 };
 
 /** Kept so "restart" can run the same recording again. */
@@ -323,6 +340,7 @@ async function beginRecording(req: RecordRequest) {
     crop: req.crop ?? null,
     micId: req.micId,
     cameraId: req.cameraId ?? '',
+    cameraHeight: req.cameraHeight ?? 1080,
     systemAudio: req.systemAudio,
     size: { width: display.bounds.width * display.scaleFactor, height: display.bounds.height * display.scaleFactor },
   });
@@ -561,7 +579,9 @@ function registerIpc() {
 
   ipcMain.handle('recording:started', (_e, displayId: string, startedAt: number) => {
     startTracking(displayId, startedAt);
-    showBar(tracking.display!);
+    if (settings().showRecordingBar) showBar(tracking.display!);
+    applyShortcuts();
+    updateTray();
   });
 
   // Bar asks to stop; main window owns the MediaRecorder.
@@ -573,17 +593,12 @@ function registerIpc() {
     mainWindow?.webContents.send('recording:cancel');
   });
   // Paused stretches keep recording; they are logged and start out cut in the editor.
-  ipcMain.on('recording:pause', (_e, paused: boolean) => {
-    if (!tracking.active) return;
-    if (paused && tracking.pausedAt === null) tracking.pausedAt = elapsed();
-    else if (!paused && tracking.pausedAt !== null) {
-      tracking.pauses.push([tracking.pausedAt, elapsed()]);
-      tracking.pausedAt = null;
-    }
-  });
+  ipcMain.on('recording:pause', (_e, paused: boolean) => setPaused(paused));
 
   ipcMain.handle('recording:finished', () => {
     const data = stopTracking();
+    applyShortcuts();
+    updateTray();
     barWindow?.close();
     dimWindow?.close();
     if (restartPending && lastRequest) {
@@ -592,12 +607,16 @@ function registerIpc() {
       setTimeout(() => beginRecording({ ...req, countdown: Math.max(req.countdown, 3) }), 300);
     } else {
       restartPending = false;
-      closeToolbar(true);
+      // With the mini player on, the main window stays hidden until "Editar".
+      closeToolbar(!settings().showQuickExport);
     }
     return data;
   });
 
   ipcMain.handle('notes:toggle', () => toggleNotes());
+
+  registerSettingsIpc();
+  registerQuickIpc();
 
   ipcMain.handle('project:save', async (_e, webm: ArrayBuffer, meta: Record<string, unknown>, webcam: ArrayBuffer | null) => {
     const id = randomUUID();
@@ -722,14 +741,19 @@ function registerIpc() {
 
   ipcMain.handle('project:list', async () => {
     await fs.mkdir(projectsDir(), { recursive: true });
-    const ids = await fs.readdir(projectsDir());
     const list = [];
-    for (const id of ids) {
-      try {
-        const p = JSON.parse(await fs.readFile(path.join(projectDir(id), 'project.json'), 'utf8'));
-        list.push({ id: p.id, name: p.name, createdAt: p.createdAt, duration: p.duration, thumbnail: p.thumbnail });
-      } catch {
-        /* incomplete project folder */
+    const seen = new Set<string>();
+    for (const root of projectRoots()) {
+      const ids = await fs.readdir(root).catch(() => [] as string[]);
+      for (const id of ids) {
+        if (seen.has(id)) continue;
+        try {
+          const p = JSON.parse(await fs.readFile(path.join(root, id, 'project.json'), 'utf8'));
+          seen.add(id);
+          list.push({ id: p.id, name: p.name, createdAt: p.createdAt, duration: p.duration, thumbnail: p.thumbnail });
+        } catch {
+          /* incomplete project folder, or not a project at all */
+        }
       }
     }
     return list.sort((a, b) => b.createdAt - a.createdAt);
@@ -797,7 +821,7 @@ function registerIpc() {
     if (isDev && process.env.ZINC_EXPORT_PATH) return `${process.env.ZINC_EXPORT_PATH}.${ext}`;
     const win = BrowserWindow.fromWebContents(e.sender)!;
     const res = await dialog.showSaveDialog(win, {
-      defaultPath: path.join(app.getPath('videos'), `${suggested}.${ext}`),
+      defaultPath: path.join(settings().exportDir ?? app.getPath('videos'), `${suggested}.${ext}`),
       filters: [ext === 'gif' ? { name: 'GIF', extensions: ['gif'] } : { name: 'MP4', extensions: ['mp4'] }],
     });
     return res.canceled ? null : res.filePath;
@@ -1035,33 +1059,371 @@ async function listWallpapers(): Promise<WallpaperGroup[]> {
   return [...(await libraryGroups()), ...scanned.filter((g) => g.items.length)];
 }
 
+// ---------- mini player with quick export, shown after a recording ----------
+
+let quickWindow: BrowserWindow | null = null;
+
+function openQuickExport(projectId: string) {
+  quickWindow?.close();
+  const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const width = 384;
+  const height = 216;
+  quickWindow = floatingWindow(
+    { width, height, x: d.workArea.x + 20, y: d.workArea.y + d.workArea.height - height - 20 },
+    `quick:${projectId}`,
+  );
+  quickWindow.on('closed', () => (quickWindow = null));
+}
+
+/** Puts a file on the clipboard the way Explorer does, so chats and e-mail paste it as an attachment. */
+function copyFileToClipboard(file: string) {
+  if (process.platform !== 'win32') {
+    clipboard.writeText(file);
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve, reject) => {
+    const proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Set-Clipboard -LiteralPath '${file.replace(/'/g, "''")}'`], { windowsHide: true });
+    proc.on('error', reject);
+    proc.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`Set-Clipboard saiu com código ${code}`))));
+  });
+}
+
+const QUICK_EXT = { mp4: 'mp4', hevc: 'mp4', gif: 'gif' } as const;
+let quickCopy: string | null = null;
+
+function registerQuickIpc() {
+  // The recorder (main window) has saved the project: show the mini player, or the editor.
+  ipcMain.handle('project:recorded', (_e, id: string | null) => {
+    if (!settings().showQuickExport) return;
+    if (id) openQuickExport(id);
+  });
+
+  // The export itself runs in the editor, which is already loaded (hidden) in the main window.
+  ipcMain.handle('quick:export', async (_e, projectId: string, name: string, kind: 'save' | 'copy', opts: { format: keyof typeof QUICK_EXT }) => {
+    const ext = QUICK_EXT[opts.format] ?? 'mp4';
+    const safe = name.replace(/[\\/:*?"<>|]/g, '-') || 'Zinc Studio';
+    let out: string;
+    if (kind === 'copy') {
+      const dir = path.join(app.getPath('temp'), 'Zinc Studio', randomUUID());
+      await fs.mkdir(dir, { recursive: true });
+      out = path.join(dir, `${safe}.${ext}`);
+      quickCopy = out;
+    } else {
+      const res = await dialog.showSaveDialog(quickWindow ?? mainWindow!, {
+        defaultPath: path.join(settings().exportDir ?? app.getPath('videos'), `${safe}.${ext}`),
+        filters: [ext === 'gif' ? { name: 'GIF', extensions: ['gif'] } : { name: 'MP4', extensions: ['mp4'] }],
+      });
+      if (res.canceled || !res.filePath) return null;
+      out = res.filePath;
+      quickCopy = null;
+    }
+    mainWindow?.webContents.send('quick:run', { projectId, out, opts });
+    return out;
+  });
+  ipcMain.on('quick:cancel', () => mainWindow?.webContents.send('quick:cancel'));
+  ipcMain.on('quick:progress', (_e, p: unknown) => quickWindow?.webContents.send('quick:progress', p));
+  ipcMain.on('quick:done', async (_e, r: { out: string | null; error?: string }) => {
+    let result: { out: string | null; error?: string; copied?: boolean } = r;
+    if (r.out && quickCopy === r.out) {
+      result = await copyFileToClipboard(r.out).then(
+        () => ({ ...r, copied: true }),
+        (err: Error) => ({ ...r, error: `Exportado, mas não deu para copiar: ${err.message}` }),
+      );
+    }
+    quickWindow?.webContents.send('quick:done', result);
+  });
+
+  ipcMain.handle('quick:edit', () => {
+    quickWindow?.close();
+    mainWindow?.show();
+    mainWindow?.focus();
+  });
+
+  ipcMain.handle('quick:close', async (_e, projectId: string, keep: boolean) => {
+    quickWindow?.close();
+    // The editor unmounts first, so its debounced save cannot write into the trashed folder.
+    if (!keep) mainWindow?.webContents.send('project:discard', projectId);
+  });
+}
+
+// ---------- settings window, global shortcuts ----------
+
+let settingsWindow: BrowserWindow | null = null;
+
+function openSettings(tab = 'general') {
+  if (settingsWindow) {
+    settingsWindow.webContents.send('settings:tab', tab);
+    settingsWindow.show();
+    settingsWindow.focus();
+    return;
+  }
+  settingsWindow = new BrowserWindow({
+    width: 780,
+    height: 620,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    title: 'Configurações',
+    icon: path.join(__dirname, '../../build/icon.ico'),
+    backgroundColor: ZINC_950,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: ZINC_950, symbolColor: '#a1a1aa', height: 40 },
+    show: false,
+    webPreferences: { preload: path.join(__dirname, 'preload.js') },
+  });
+  settingsWindow.once('ready-to-show', () => settingsWindow?.show());
+  settingsWindow.on('closed', () => {
+    settingsWindow = null;
+    if (shortcutsSuspended) {
+      shortcutsSuspended = false;
+      applyShortcuts();
+    }
+  });
+  settingsWindow.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  loadRenderer(settingsWindow, `settings:${tab}`);
+}
+
+/** Set while the settings window records a new shortcut, so the old one does not fire. */
+let shortcutsSuspended = false;
+
+function setPaused(paused: boolean) {
+  if (!tracking.active) return;
+  if (paused && tracking.pausedAt === null) tracking.pausedAt = elapsed();
+  else if (!paused && tracking.pausedAt !== null) {
+    tracking.pauses.push([tracking.pausedAt, elapsed()]);
+    tracking.pausedAt = null;
+  }
+  updateTray();
+}
+
+/** The bar keeps its own clock, so it pauses itself when it is up. */
+function togglePause() {
+  if (!tracking.active) return;
+  if (barWindow) barWindow.webContents.send('bar:toggle-pause');
+  else setPaused(tracking.pausedAt === null);
+}
+
+const SHORTCUT_ACTIONS: Record<ShortcutId, () => void> = {
+  toolbar: () => openToolbar(),
+  stop: () => mainWindow?.webContents.send('recording:stop'),
+  pause: () => togglePause(),
+  cancel: () => mainWindow?.webContents.send('recording:cancel'),
+};
+
+/** Global shortcuts: "new recording" while idle, the recording controls only while recording,
+ *  so they never steal those keys from other apps the rest of the time. */
+function applyShortcuts() {
+  globalShortcut.unregisterAll();
+  if (shortcutsSuspended) return;
+  const ids: ShortcutId[] = tracking.active ? ['stop', 'pause', 'cancel'] : ['toolbar'];
+  for (const id of ids) {
+    const acc = settings().shortcuts[id];
+    if (!acc) continue;
+    try {
+      if (!globalShortcut.register(acc, SHORTCUT_ACTIONS[id])) console.warn(`atalho ${acc} já está em uso`);
+    } catch (err) {
+      console.warn(`atalho inválido: ${acc}`, err);
+    }
+  }
+}
+
+/** Whether a shortcut can be registered: free, ours already, or taken by another program. */
+function shortcutStatus(acc: string): 'ok' | 'taken' | 'invalid' {
+  if (!acc || globalShortcut.isRegistered(acc)) return 'ok';
+  try {
+    if (!globalShortcut.register(acc, () => {})) return 'taken';
+    globalShortcut.unregister(acc);
+    return 'ok';
+  } catch {
+    return 'invalid';
+  }
+}
+
+function applyLoginItem() {
+  // A dev run would register the bare electron.exe, which opens Electron's default app.
+  if (isDev) return;
+  app.setLoginItemSettings({ openAtLogin: settings().launchAtLogin, args: ['--login'] });
+}
+
+function settingsState() {
+  const s = settings();
+  return {
+    settings: s,
+    defaults: { projectsDir: defaultProjectsDir(), exportDir: app.getPath('videos') },
+    version: app.getVersion(),
+    isDev,
+    /** GPU acceleration only changes on the next launch. */
+    restartNeeded: s.gpuAcceleration !== app.isHardwareAccelerationEnabled(),
+    shortcutStatus: Object.fromEntries(Object.entries(s.shortcuts).map(([id, acc]) => [id, shortcutStatus(acc)])),
+  };
+}
+
+function broadcastSettings() {
+  const state = settingsState();
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('settings:changed', state);
+  return state;
+}
+
+/** Change the projects folder, keeping the old one listed so its projects do not vanish. */
+function setProjectsDir(dir: string | null) {
+  const old = projectsDir();
+  const next = dir && path.resolve(dir) !== path.resolve(defaultProjectsDir()) ? dir : null;
+  const target = next ?? defaultProjectsDir();
+  saveSettings({
+    projectsDir: next,
+    pastProjectDirs: [...new Set([...settings().pastProjectDirs, old])].filter((d) => d !== target && d !== defaultProjectsDir()),
+  });
+}
+
+async function diagnostics() {
+  const gpu = app.getGPUFeatureStatus();
+  const displays = screen.getAllDisplays().map((d, i) => {
+    const w = Math.round(d.bounds.width * d.scaleFactor);
+    const h = Math.round(d.bounds.height * d.scaleFactor);
+    return `  ${i + 1}. ${w}×${h} a ${Math.round(d.scaleFactor * 100)}%${d.id === screen.getPrimaryDisplay().id ? ' (principal)' : ''}`;
+  });
+  const ffmpeg = ffmpegPath();
+  const encoder = await encoderInUse(ffmpeg).catch((e: Error) => `erro: ${e.message}`);
+  return [
+    `Zinc Studio ${app.getVersion()}${isDev ? ' (desenvolvimento)' : ''}`,
+    `Electron ${process.versions.electron} · Chromium ${process.versions.chrome} · Node ${process.versions.node}`,
+    `Sistema: ${os.version()} ${os.release()} (${os.arch()})`,
+    `CPU: ${os.cpus()[0]?.model.trim() ?? '?'} × ${os.cpus().length}`,
+    `Memória: ${(os.totalmem() / 1024 ** 3).toFixed(1)} GB`,
+    `Aceleração da interface: ${app.isHardwareAccelerationEnabled() ? 'ligada' : 'desligada'}`,
+    `GPU: composição ${gpu.gpu_compositing}, decodificação ${gpu.video_decode}, codificação ${gpu.video_encode}`,
+    `Encoder da gravação: ${encoder}${settings().hardwareEncoding ? '' : ' (hardware desligado nas configurações)'}`,
+    `ffmpeg: ${ffmpeg}${existsSync(ffmpeg) ? '' : ' (não encontrado)'}`,
+    `Telas:`,
+    ...displays,
+  ].join('\n');
+}
+
+function registerSettingsIpc() {
+  ipcMain.handle('settings:open', (_e, tab?: string) => openSettings(tab));
+  ipcMain.handle('settings:get', () => settingsState());
+
+  ipcMain.handle('settings:set', (_e, patch: Partial<Settings>) => {
+    const { projectsDir: _p, pastProjectDirs: _past, ...rest } = patch;
+    const next = saveSettings(rest);
+    if ('launchAtLogin' in rest) applyLoginItem();
+    if ('hardwareEncoding' in rest) setHardwareEncoding(next.hardwareEncoding);
+    if ('shortcuts' in rest) applyShortcuts();
+    return broadcastSettings();
+  });
+
+  ipcMain.handle('settings:choose-dir', async (e, kind: 'projects' | 'export') => {
+    const win = BrowserWindow.fromWebContents(e.sender)!;
+    const res = await dialog.showOpenDialog(win, {
+      title: kind === 'projects' ? 'Salvar novos projetos em' : 'Exportar vídeos para',
+      defaultPath: kind === 'projects' ? projectsDir() : (settings().exportDir ?? app.getPath('videos')),
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths[0]) return settingsState();
+    if (kind === 'projects') setProjectsDir(res.filePaths[0]);
+    else saveSettings({ exportDir: res.filePaths[0] });
+    return broadcastSettings();
+  });
+
+  ipcMain.handle('settings:default-dir', (_e, kind: 'projects' | 'export') => {
+    if (kind === 'projects') setProjectsDir(null);
+    else saveSettings({ exportDir: null });
+    return broadcastSettings();
+  });
+
+  ipcMain.handle('settings:open-dir', async (_e, kind: 'projects' | 'export' | 'data') => {
+    const dir = kind === 'projects' ? projectsDir() : kind === 'export' ? (settings().exportDir ?? app.getPath('videos')) : app.getPath('userData');
+    await fs.mkdir(dir, { recursive: true });
+    return shell.openPath(dir);
+  });
+
+  ipcMain.handle('settings:reset', () => {
+    setProjectsDir(null);
+    saveSettings({ ...DEFAULT_SETTINGS, pastProjectDirs: settings().pastProjectDirs });
+    applyLoginItem();
+    setHardwareEncoding(settings().hardwareEncoding);
+    applyShortcuts();
+    return broadcastSettings();
+  });
+
+  ipcMain.handle('settings:diagnostics', async () => {
+    const text = await diagnostics();
+    clipboard.writeText(text);
+    return text;
+  });
+
+  ipcMain.handle('settings:relaunch', () => {
+    quitting = true;
+    app.relaunch();
+    app.quit();
+  });
+
+  ipcMain.handle('shortcuts:suspend', (_e, on: boolean) => {
+    shortcutsSuspended = on;
+    applyShortcuts();
+    return on ? null : settingsState().shortcutStatus;
+  });
+}
+
 // ---------- lifecycle ----------
 
 function createTray() {
   tray = new Tray(path.join(__dirname, '../../build/icon.ico'));
-  tray.setToolTip('Zinc Studio');
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: 'Nova gravação', click: () => openToolbar() },
-      { label: 'Projetos', click: () => closeToolbar(true) },
-      { type: 'separator' },
-      {
-        label: 'Sair',
-        click: () => {
-          quitting = true;
-          app.quit();
-        },
-      },
-    ]),
-  );
-  tray.on('click', () => openToolbar());
+  updateTray();
+  // While recording (possibly without the control bar), a click on the tray icon stops it.
+  tray.on('click', () => (tracking.active ? mainWindow?.webContents.send('recording:stop') : openToolbar()));
 }
+
+/** The tray menu follows the recording state, so it can stand in for the control bar. */
+function updateTray() {
+  if (!tray) return;
+  const quit: Electron.MenuItemConstructorOptions = {
+    label: 'Sair',
+    click: () => {
+      quitting = true;
+      app.quit();
+    },
+  };
+  const items: Electron.MenuItemConstructorOptions[] = tracking.active
+    ? [
+        { label: 'Parar gravação', click: () => mainWindow?.webContents.send('recording:stop') },
+        { label: tracking.pausedAt === null ? 'Pausar' : 'Retomar', click: togglePause },
+        { label: 'Descartar gravação', click: () => mainWindow?.webContents.send('recording:cancel') },
+        { type: 'separator' },
+        quit,
+      ]
+    : [
+        { label: 'Nova gravação', click: () => openToolbar() },
+        { label: 'Projetos', click: () => closeToolbar(true) },
+        { label: 'Configurações…', click: () => openSettings() },
+        { type: 'separator' },
+        quit,
+      ];
+  tray.setToolTip(tracking.active ? 'Zinc Studio: gravando (clique para parar)' : 'Zinc Studio');
+  tray.setContextMenu(Menu.buildFromTemplate(items));
+}
+
+/** Started by Windows at login (Settings → General): stay in the tray until called. */
+const launchedAtLogin = process.argv.includes('--login');
+
+function showOnLaunch() {
+  if (settings().openOnLaunch === 'projects') closeToolbar(true);
+  else openToolbar();
+}
+
+// Must happen before "ready"; takes effect on the next launch when changed in Settings.
+if (!settings().gpuAcceleration) app.disableHardwareAcceleration();
+setHardwareEncoding(settings().hardwareEncoding);
 
 // Dev runs skip the lock so they can start next to an installed copy.
 if (!isDev && !app.requestSingleInstanceLock()) app.quit();
 else {
-  // Launching again while running brings the toolbar back.
-  app.on('second-instance', () => openToolbar());
+  // Launching again while running brings the app back.
+  app.on('second-instance', () => showOnLaunch());
 
   app.whenReady().then(() => {
     setupDisplayMedia();
@@ -1069,7 +1431,9 @@ else {
     registerIpc();
     createMainWindow();
     createTray();
-    if (!(isDev && process.env.ZINC_SNAPSHOT)) openToolbar();
+    applyShortcuts();
+    if (isDev && process.env.ZINC_SETTINGS) openSettings(process.env.ZINC_SETTINGS);
+    else if (!(isDev && process.env.ZINC_SNAPSHOT) && !launchedAtLogin) showOnLaunch();
     warmUpCapture(ffmpegPath()).catch((err) => console.error('warm-up da captura falhou', err));
   });
 }
@@ -1079,6 +1443,7 @@ app.on('window-all-closed', () => {});
 
 app.on('before-quit', () => {
   quitting = true;
+  globalShortcut.unregisterAll();
   stopCursorHiding();
   try {
     uiohook?.stop();

@@ -1,17 +1,21 @@
 import { useEffect, useState } from 'react';
+import type { QuickRequest } from './types';
 import { createRoot } from 'react-dom/client';
 import { Bar, Dim, Notes } from './Bar';
 import { Countdown } from './Countdown';
 import { Editor } from './Editor';
 import { Home } from './Home';
 import { Overlay } from './Overlay';
+import { QuickExport } from './QuickExport';
 import { record } from './recorder';
+import { Settings } from './Settings';
 import { Toolbar } from './Toolbar';
 import './styles.css';
 
 function App() {
   const [projectId, setProjectId] = useState<string | null>(null);
   const [status, setStatus] = useState<{ saving: boolean; error: string | null }>({ saving: false, error: null });
+  const [quick, setQuick] = useState<QuickRequest | null>(null);
 
   // Recordings are requested by the floating toolbar and run here, in the hidden main window.
   useEffect(
@@ -22,18 +26,50 @@ function App() {
           const project = await record(cfg);
           if (project) setProjectId(project.id);
           setStatus({ saving: false, error: null });
+          // Opens the mini player (Settings → Export), with the editor loading behind it.
+          window.zinc.projectRecorded(project?.id ?? null);
         } catch (err) {
           setStatus({ saving: false, error: err instanceof Error ? err.message : String(err) });
+          window.zinc.showProjects();
         }
       }),
     [],
   );
 
+  useEffect(() => {
+    const offs = [
+      window.zinc.onQuickRun(setQuick),
+      // "Excluir" in the mini player: close the editor first, then move the folder to the Recycle Bin.
+      window.zinc.onProjectDiscard(async (id) => {
+        setProjectId((cur) => (cur === id ? null : cur));
+        await new Promise((r) => setTimeout(r, 100));
+        await window.zinc.deleteProject(id).catch(() => {});
+      }),
+    ];
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+        e.preventDefault();
+        window.zinc.openSettings();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      offs.forEach((off) => off());
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
   return (
     <>
       {/* Keyed by project so a recording made with the editor open starts from fresh state
           instead of inheriting (and saving over the new project) the previous project's edits. */}
-      {projectId ? <Editor key={projectId} projectId={projectId} onClose={() => setProjectId(null)} /> : <Home onOpen={setProjectId} error={status.error} />}
+      {projectId ? <Editor
+          key={projectId}
+          projectId={projectId}
+          onClose={() => setProjectId(null)}
+          quickExport={quick?.projectId === projectId ? quick : null}
+          onQuickHandled={() => setQuick(null)}
+        /> : <Home onOpen={setProjectId} error={status.error} />}
       {status.saving && (
         <div className="overlay">
           <div className="saving">Preparando editor…</div>
@@ -45,7 +81,8 @@ function App() {
 
 // Each window loads the same bundle; the hash says which surface it is.
 const [route, ...params] = location.hash.slice(1).split(':');
-document.body.classList.toggle('is-floating', route !== '');
+// Settings is an ordinary window; every other route is a transparent floating one.
+document.body.classList.toggle('is-floating', route !== '' && route !== 'settings');
 
 function Root() {
   switch (route) {
@@ -61,6 +98,10 @@ function Root() {
       return <Overlay mode={params[0] as 'screen' | 'area'} displayId={params[1]} />;
     case 'countdown':
       return <Countdown seconds={Number(params[0])} />;
+    case 'settings':
+      return <Settings initialTab={params[0]} />;
+    case 'quick':
+      return <QuickExport projectId={params[0]} />;
     default:
       return <App />;
   }
