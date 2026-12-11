@@ -1,7 +1,10 @@
 import { cleanFrame, type DragPatch } from './dragfix';
+import { drawSetCursor, ZINC } from './cursors';
 import { cameraAt, cursorAt, zoomAt, type CameraFrame } from './motion';
-import { segmentAt } from './segments';
-import type { Aspect, ClickSample, Crop, CursorSample, Edits, KeySample, Look } from './types';
+import { editedTime, segmentAt } from './segments';
+import { renderSilk } from './silk';
+import { drawCaption, drawSelector } from './tutorial';
+import type { Aspect, ClickSample, Crop, CursorSample, CursorShape, Edits, KeySample, Look } from './types';
 
 export const BACKGROUNDS: { id: string; label: string; css: string }[] = [
   { id: 'zinc', label: 'Zinc', css: 'linear-gradient(135deg, #3f3f46 0%, #18181b 55%, #09090b 100%)' },
@@ -58,15 +61,26 @@ function gradientFill(ctx: CanvasRenderingContext2D, W: number, H: number, deg: 
   return g;
 }
 
-/** The background is static, so it is painted once per size/look and reused every frame. */
-function background(W: number, H: number, look: Look, image: HTMLImageElement | null): HTMLCanvasElement {
-  const key = [W, H, look.background, look.bgColor, look.bgGradient.join(), look.bgAngle, look.bgBlur, image?.src.length ?? 0, image?.complete].join('|');
+/**
+ * Static backgrounds are painted once per size/look and reused every frame. The silk one
+ * moves with `time` (seconds of the edited video), so it is painted again on each new time.
+ */
+function background(W: number, H: number, look: Look, image: HTMLImageElement | null, time: number): HTMLCanvasElement {
+  const silk = look.background === 'silk';
+  const key = [W, H, look.background, look.bgColor, look.bgGradient.join(), look.bgAngle, look.bgBlur, image?.src.length ?? 0, image?.complete, silk && [look.silk.colors.join(), look.silk.scale, look.silk.speed, look.silk.seed, time].join()].join('|');
   if (bgCache?.key === key) return bgCache.canvas;
-  const canvas = document.createElement('canvas');
+  // Reuse the canvas while only the silk time changes, instead of allocating one per frame.
+  const canvas = silk && bgCache?.canvas.width === W && bgCache.canvas.height === H ? bgCache.canvas : document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d')!;
-  if (look.background === 'custom' && image?.complete && image.naturalWidth) {
+  const shader = silk ? renderSilk(W, H, look.silk, time) : null;
+  if (shader) {
+    ctx.drawImage(shader, 0, 0);
+  } else if (silk) {
+    ctx.fillStyle = look.silk.colors[0];
+    ctx.fillRect(0, 0, W, H);
+  } else if (look.background === 'custom' && image?.complete && image.naturalWidth) {
     // Blur bleeds transparent edges in; overscan the image so the borders stay solid.
     const blur = (look.bgBlur * Math.min(W, H)) / 1080;
     const k = Math.max(W / image.naturalWidth, H / image.naturalHeight) * (blur ? 1.08 : 1);
@@ -201,6 +215,7 @@ export function drawFrame(f: FrameInput) {
 
   drawWebcam(f, cam.s);
   drawKeys(f, L.unit);
+  if (!f.flat) drawCaption(ctx, W, H, edits, t);
 }
 
 let scene: CanvasRenderingContext2D | null = null;
@@ -264,7 +279,7 @@ function drawScene(f: FrameInput, L: Layout, src: { x: number; y: number; w: num
 
   ctx.save();
   ctx.setTransform(s, 0, 0, s, -vx * s, -vy * s);
-  ctx.drawImage(background(W, H, edits, f.image), 0, 0);
+  ctx.drawImage(background(W, H, edits, f.image, editedTime(edits.segments, t)), 0, 0);
 
   if (edits.shadow > 0) {
     const a = (edits.shadowAngle * Math.PI) / 180;
@@ -307,6 +322,7 @@ function drawScene(f: FrameInput, L: Layout, src: { x: number; y: number; w: num
   drawMasks(f, L, drawVideo);
   drawClicks(f, L, s);
   ctx.restore();
+  if (!f.flat) drawSelector(ctx, L, edits, t, s);
 
   drawLoupe(f, L, drawVideo);
   drawCursor(f, L);
@@ -444,9 +460,32 @@ function drawCursor(f: FrameInput, L: Layout) {
   const k = (L.ih / 1080) * 1.6 * edits.cursorSize * press;
   ctx.save();
   ctx.globalAlpha *= p.a;
-  drawPointer(ctx, L.ix + p.x * L.iw, L.iy + p.y * L.ih, k, edits.cursorStyle, tilt);
+  drawPointer(ctx, L.ix + p.x * L.iw, L.iy + p.y * L.ih, k, edits.cursorStyle, tilt, shapeAt(f.trackedCursor, t), edits.cursorPointer);
   ctx.restore();
 }
+
+/** The pointer Windows showed at time t (the last sample at or before it). */
+function shapeAt(samples: CursorSample[] | undefined, t: number): CursorShape | undefined {
+  if (!samples?.length) return undefined;
+  let lo = 0;
+  let hi = samples.length - 1;
+  if (t < samples[0].t) return undefined;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (samples[mid].t <= t) lo = mid;
+    else hi = mid - 1;
+  }
+  return samples[lo].c;
+}
+
+// macOS-style pointing hand and text cursor from OpenScreen (MIT, src/assets/cursors/
+// Cursor=Hand-(Pointing).svg and Cursor=Text-Cursor.svg), like the arrow above.
+// The hand's outline ring and body sit in a 32x33 box, fingertip near (16.65, 14.24);
+// the I-beam's halo and stroke sit in a 32x32 box, centred near (16.48, 15.3).
+const HAND = new Path2D('M128 14C152 8 172 22 180 48L206 186C204 150 226 128 246 132C262 136 268 152 268 176C270 150 300 140 316 150C328 158 330 176 330 190C336 172 360 160 384 168C410 178 426 196 428 220L422 330C418 370 396 395 380 405L372 462L318 462L300 432L282 462L165 462L162 438C130 410 100 360 80 330C60 300 20 260 12 222C6 192 40 178 64 196C90 214 110 238 132 262L96 60C92 34 106 16 128 14Z');
+const HAND_CREASES = new Path2D('M228 280V380M288 280V380M348 280V380');
+const IBEAM_HALO = new Path2D('M20.315 7.5046C20.315 8.2486 19.759 8.8886 19.023 8.9936C18.431 9.0786 17.984 9.5956 17.984 10.1956V20.4256C17.984 21.0266 18.43 21.5436 19.021 21.6286C19.756 21.7326 20.312 22.3736 20.312 23.1176C20.309 23.5606 20.118 23.9736 19.787 24.2566C19.458 24.5396 19.021 24.6676 18.59 24.6036C17.807 24.4916 17.078 24.1606 16.481 23.6586C15.883 24.1606 15.154 24.4916 14.367 24.6046C13.94 24.6676 13.504 24.5406 13.173 24.2566C12.842 23.9696 12.653 23.5576 12.65 23.1246C12.65 22.3736 13.206 21.7326 13.942 21.6276C14.536 21.5426 14.984 21.0256 14.984 20.4256V10.1956C14.984 9.5956 14.537 9.0786 13.944 8.9936C13.209 8.8886 12.654 8.2486 12.654 7.5046C12.655 7.0646 12.846 6.6506 13.177 6.3656C13.447 6.1326 13.796 6.0016 14.158 6.0016H14.239L14.39 6.0206C15.164 6.1316 15.889 6.4616 16.484 6.9636C17.083 6.4616 17.812 6.1296 18.598 6.0176C19.013 5.9506 19.455 6.0766 19.792 6.3656C20.123 6.6526 20.312 7.0646 20.315 7.4976V7.5016V7.5046Z');
+const IBEAM_BODY = new Path2D('M14.087 8.00285C15.169 8.15785 15.985 9.10085 15.985 10.1949V20.4249C15.985 21.5189 15.167 22.4619 14.083 22.6169C13.836 22.6519 13.65 22.8669 13.65 23.1169C13.651 23.2629 13.714 23.4009 13.824 23.4969C13.935 23.5909 14.08 23.6349 14.226 23.6139C15.148 23.4819 15.978 22.9429 16.481 22.1599C16.985 22.9429 17.814 23.4819 18.737 23.6139C18.879 23.6349 19.027 23.5909 19.137 23.4959C19.248 23.4009 19.311 23.2629 19.312 23.1169C19.312 22.8669 19.126 22.6519 18.879 22.6169C17.799 22.4619 16.985 21.5199 16.985 20.4249V10.1949C16.985 9.10085 17.801 8.15785 18.883 8.00285C19.13 7.96785 19.316 7.75285 19.316 7.50285C19.315 7.35785 19.251 7.21885 19.141 7.12285C19.03 7.02885 18.885 6.98285 18.74 7.00585C17.818 7.13885 16.988 7.67685 16.484 8.45985C15.98 7.67685 15.151 7.13885 14.229 7.00585C14.206 7.00285 14.182 7.00085 14.158 7.00085C14.038 7.00085 13.921 7.04385 13.829 7.12285C13.718 7.21885 13.655 7.35685 13.654 7.50385C13.654 7.75285 13.84 7.96785 14.087 8.00285Z');
 
 // macOS-style arrow from OpenScreen (MIT, src/assets/cursors/Cursor=Default.svg), in its
 // 32x32 box: a rounded outline and the body inside it. The tip sits near (15.5, 14.4).
@@ -454,16 +493,44 @@ const ARROW_OUTLINE = new Path2D('M16.501 13.8601L24.884 22.2611C25.937 23.3171 
 const ARROW_BODY = new Path2D('M15.9995 15.1292C15.9995 14.9982 16.1585 14.9322 16.2505 15.0252L24.1585 22.9502C24.5895 23.3822 24.2835 24.1192 23.6735 24.1192L20.9695 24.1177L22.7691 28.3936C22.9961 28.9336 22.7421 29.5546 22.2031 29.7806C21.6621 30.0076 21.0421 29.7546 20.8161 29.2156L18.9985 24.8917L17.1385 26.5392C16.7225 26.9072 16.0806 26.6507 16.0065 26.1274L15.9995 26.0262V15.1292Z');
 
 /** The editor's own cursor, in one of the cursor styles. */
-function drawPointer(ctx: CanvasRenderingContext2D, x: number, y: number, k: number, style: Look['cursorStyle'], tilt: number) {
+function drawPointer(ctx: CanvasRenderingContext2D, x: number, y: number, k: number, style: Look['cursorStyle'], tilt: number, shape?: CursorShape, pick?: string) {
   if (k <= 0) return;
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(tilt);
   ctx.scale(k, k);
+  // A cursor set image brings its own shadow.
+  if (pick && pick !== ZINC && drawSetCursor(ctx, pick, shape)) {
+    ctx.restore();
+    return;
+  }
   ctx.shadowColor = 'rgba(0,0,0,0.35)';
   ctx.shadowBlur = 3 * k;
   ctx.shadowOffsetY = 1.2 * k;
-  if (style === 'dot') {
+  const dark = style === 'arrow-dark';
+  const [fill, line] = dark ? ['#09090b', '#ffffff'] : ['#ffffff', '#09090b'];
+  if (style !== 'dot' && shape === 'hand') {
+    ctx.scale(0.046, 0.046);
+    ctx.translate(-128, -14);
+    ctx.fillStyle = fill;
+    ctx.fill(HAND);
+    ctx.shadowColor = 'transparent';
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = line;
+    ctx.lineWidth = 26;
+    ctx.stroke(HAND);
+    ctx.lineWidth = 22;
+    ctx.stroke(HAND_CREASES);
+  } else if (style !== 'dot' && shape === 'text') {
+    ctx.scale(1.15, 1.15);
+    ctx.translate(-16.48, -15.3);
+    ctx.fillStyle = fill;
+    ctx.fill(IBEAM_HALO, 'evenodd');
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = line;
+    ctx.fill(IBEAM_BODY, 'evenodd');
+  } else if (style === 'dot') {
     ctx.beginPath();
     ctx.arc(0, 0, 7, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(250,250,250,0.85)';
@@ -474,7 +541,6 @@ function drawPointer(ctx: CanvasRenderingContext2D, x: number, y: number, k: num
     ctx.stroke();
   } else {
     // Scaled up a little so it matches the old 20px-tall arrow, tip on the origin.
-    const dark = style === 'arrow-dark';
     ctx.scale(1.15, 1.15);
     ctx.translate(-15.5, -14.4);
     ctx.fillStyle = dark ? '#ffffff' : '#09090b';

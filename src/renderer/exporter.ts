@@ -1,8 +1,11 @@
+import { streamToDisk } from './diskstream';
 import type { DragPatch } from './dragfix';
+import { preloadCursors } from './cursors';
 import type { CameraFrame } from './motion';
 import { aspectRatio, drawFrame, outputSize, type FrameInput } from './render';
-import { editedTime, keptLength } from './segments';
-import { clicksBetween, loadSounds, playClick, playWhoosh, zoomCues } from './sounds';
+import { editedTime, keptLength, musicSpan } from './segments';
+import { clicksBetween, loadSounds, playClick, playPop, playWhoosh, zoomCues } from './sounds';
+import { DEFAULT_TUTORIAL, popCues } from './tutorial';
 import type { ClickSample, Crop, CursorSample, Edits, EncodeOptions, ExportFormat, KeySample } from './types';
 
 export type ExportOptions = { format: ExportFormat; height: number; fps: number; quality: EncodeOptions['quality']; gifLoop: boolean };
@@ -72,6 +75,8 @@ type Args = {
 
 async function mediaElement(url: string, muted: boolean) {
   const v = document.createElement('video');
+  // zinc-media is another origin; CORS keeps the canvas (and its captureStream) untainted.
+  v.crossOrigin = 'anonymous';
   v.src = url;
   v.muted = muted;
   v.playsInline = true;
@@ -104,16 +109,20 @@ export async function exportVideo(a: Args): Promise<string | null> {
   audioCtx.createMediaElementSource(video).connect(gain).connect(dest);
 
   await loadSounds(audioCtx, { click: edits.clickSound, zoom: edits.zoomSound });
+  await preloadCursors(edits.cursorPointer);
 
   const stream = canvas.captureStream(opts.fps);
   dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
 
   const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus') ? 'video/webm;codecs=vp9,opus' : 'video/webm';
   const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: Math.round(W * H * opts.fps * 0.25) });
-  const chunks: Blob[] = [];
-  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  // Each second of output goes straight to a temp file in the main process, so memory use
+  // stays flat however long the export is.
+  const disk = await streamToDisk(rec);
 
   const length = keptLength(edits.segments);
+  const pops = popCues(edits);
+  const popVolume = edits.tutorial?.popVolume ?? DEFAULT_TUTORIAL.popVolume!;
   const frame: Omit<FrameInput, 't'> = {
     ctx, W, H, video, edits, camera: a.camera, clicks: a.clicks, keys: a.keys, image: a.image, crop: a.crop,
     pointer: a.pointer, rawPointer: a.rawPointer, dragPatches: a.dragPatches, trackedCursor: a.trackedCursor, webcam: webcam ? { video: webcam, offset: a.webcamOffset } : null,
@@ -159,6 +168,7 @@ export async function exportVideo(a: Args): Promise<string | null> {
           }
           if (edits.clickSound) clicksBetween(a.clicks, last, meta.mediaTime).forEach(() => playClick(audioCtx, dest, edits.clickVolume));
           if (edits.zoomSound) clicksBetween(zoomCues(edits.zooms), last, meta.mediaTime).forEach(() => playWhoosh(audioCtx, dest, edits.zoomVolume));
+          clicksBetween(pops, last, meta.mediaTime).forEach(() => playPop(audioCtx, dest, popVolume));
           last = meta.mediaTime;
           render(meta.mediaTime);
           a.onProgress('Renderizando', Math.min(1, editedTime(edits.segments, meta.mediaTime) / length) * 0.8);
@@ -177,19 +187,28 @@ export async function exportVideo(a: Args): Promise<string | null> {
       if (a.signal.cancelled) break;
     }
 
-    const stopped = new Promise((r) => (rec.onstop = r));
-    rec.stop();
-    await stopped;
+    if (rec.state !== 'inactive') {
+      const stopped = new Promise((r) => (rec.onstop = r));
+      rec.stop();
+      await stopped;
+    }
+  } catch (err) {
+    await disk.abort();
+    throw err;
   } finally {
     cleanup();
   }
-  if (a.signal.cancelled) return null;
+  if (a.signal.cancelled) {
+    await disk.abort();
+    return null;
+  }
+  const token = await disk.finish();
+  if (!token) throw new Error('a exportação não gerou vídeo');
 
   a.onProgress('Codificando', 0.8);
   const off = window.zinc.onExportProgress((p) => a.onProgress('Codificando', 0.8 + p * 0.2));
   try {
-    const webm = await new Blob(chunks, { type: 'video/webm' }).arrayBuffer();
-    return await window.zinc.encodeExport(webm, a.out, a.projectId, {
+    return await window.zinc.encodeExport(token, a.out, a.projectId, {
       format: opts.format,
       fps: opts.fps,
       duration: length,
@@ -198,7 +217,7 @@ export async function exportVideo(a: Args): Promise<string | null> {
       volume: edits.volume,
       noiseReduction: edits.noiseReduction,
       normalizeAudio: edits.normalizeAudio,
-      music: edits.music ? { file: edits.music.file, volume: edits.music.volume, fade: edits.music.fade } : null,
+      music: edits.music ? { file: edits.music.file, volume: edits.music.volume, fade: edits.music.fade, ...musicSpan(edits.music, length) } : null,
     });
   } finally {
     off();

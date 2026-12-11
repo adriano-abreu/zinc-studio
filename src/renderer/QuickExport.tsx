@@ -34,10 +34,9 @@ export function QuickExport({ projectId }: { projectId: string }) {
   const videoRef = useRef<HTMLVideoElement>(null);
 
   useEffect(() => {
-    let u: string | null = null;
-    window.zinc.loadProject(projectId).then(({ project, video, mime }) => {
-      u = URL.createObjectURL(new Blob([video], { type: mime }));
-      setUrl(u);
+    // The video is streamed from disk (zinc-media://), never loaded whole.
+    window.zinc.loadProject(projectId).then(({ project, videoFile }) => {
+      setUrl(window.zinc.mediaUrl(project.id, videoFile));
       setName(project.name);
     });
     window.zinc.getSettings().then((s) => setAlwaysKeep(s.settings.alwaysKeepQuickProject));
@@ -59,7 +58,6 @@ export function QuickExport({ projectId }: { projectId: string }) {
     return () => {
       offs.forEach((off) => off());
       window.removeEventListener('storage', onStorage);
-      if (u) URL.revokeObjectURL(u);
     };
   }, [projectId]);
 

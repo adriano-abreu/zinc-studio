@@ -1,11 +1,5 @@
-import type { ClickSample, CursorSample, Project, RecordStart } from './types';
-
-function pickMime() {
-  for (const m of ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']) {
-    if (MediaRecorder.isTypeSupported(m)) return m;
-  }
-  return 'video/webm';
-}
+import { streamToDisk } from './diskstream';
+import type { Project, RecordStart } from './types';
 
 /** Re-express display-normalized points in the coordinate space of the cropped area. */
 function toCrop<T extends { x: number; y: number }>(points: T[], crop: RecordStart['crop']): T[] {
@@ -15,41 +9,13 @@ function toCrop<T extends { x: number; y: number }>(points: T[], crop: RecordSta
 
 const projectName = () => `Gravação ${new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}`;
 
-/** System audio (loopback) and/or microphone mixed into one track, or null for none. */
-async function openAudio(cfg: RecordStart) {
-  const audioCtx = new AudioContext();
-  const dest = audioCtx.createMediaStreamDestination();
-  const streams: MediaStream[] = [];
-  if (cfg.systemAudio) {
-    // Chromium only hands out loopback audio together with a video track; take a tiny
-    // one and drop it. The legacy desktop capturer is used because the newer one waits
-    // for the screen to change before delivering anything (up to 5 s on a still screen).
-    const display = await navigator.mediaDevices.getUserMedia({
-      audio: { mandatory: { chromeMediaSource: 'desktop' } },
-      video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: cfg.screenSourceId, maxWidth: 320, maxHeight: 180, maxFrameRate: 1 } },
-    } as unknown as MediaStreamConstraints);
-    display.getVideoTracks().forEach((t) => t.stop());
-    if (display.getAudioTracks().length) {
-      audioCtx.createMediaStreamSource(new MediaStream(display.getAudioTracks())).connect(dest);
-      streams.push(display);
-    }
-  }
-  if (cfg.micId) {
-    const mic = await navigator.mediaDevices.getUserMedia({
-      audio: { deviceId: { exact: cfg.micId }, echoCancellation: true, noiseSuppression: true },
-    });
-    audioCtx.createMediaStreamSource(mic).connect(dest);
-    streams.push(mic);
-  }
-  const close = () => {
-    streams.forEach((s) => s.getTracks().forEach((t) => t.stop()));
-    audioCtx.close();
-  };
-  if (!streams.length) {
-    close();
-    return null;
-  }
-  return { stream: dest.stream, close };
+/** The microphone, or null for none. System audio is recorded natively (WASAPI loopback). */
+async function openMic(cfg: RecordStart) {
+  if (!cfg.micId) return null;
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { deviceId: { exact: cfg.micId }, echoCancellation: true, noiseSuppression: true },
+  });
+  return { stream, close: () => stream.getTracks().forEach((t) => t.stop()) };
 }
 
 /** The webcam, recorded on its own next to the screen; null when none was chosen. */
@@ -67,22 +33,24 @@ async function openWebcam(cameraId: string, maxHeight: number) {
       },
     });
     const shot = stream.getVideoTracks()[0]?.getSettings().height ?? height;
-    const chunks: Blob[] = [];
     const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm';
     const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: shot > 1080 ? 16_000_000 : shot > 720 ? 8_000_000 : 4_000_000 });
-    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    // Chunks go to a temp file as they arrive; a long webcam take never sits in memory.
+    const disk = await streamToDisk(rec);
     const started = new Promise<number>((resolve) => (rec.onstart = () => resolve(Date.now())));
     const stopped = new Promise<void>((resolve) => (rec.onstop = () => resolve()));
     rec.start(1000);
     const startedAt = await started;
     return {
       startedAt,
-      /** Stop and return the recording, or null when discarding. */
-      async finish(keep: boolean) {
+      /** Stop and return the recording's disk-stream token, or null when discarding. */
+      async finish(keep: boolean): Promise<string | null> {
         if (rec.state !== 'inactive') rec.stop();
         await stopped;
         stream.getTracks().forEach((t) => t.stop());
-        return keep && chunks.length ? new Blob(chunks, { type: 'video/webm' }).arrayBuffer() : null;
+        if (keep) return disk.finish();
+        await disk.abort();
+        return null;
       },
     };
   } catch (err) {
@@ -96,25 +64,31 @@ const webcamMeta = (cam: { startedAt: number } | null, videoStartedAt: number) =
 
 /**
  * Screen, area and window recordings: ffmpeg grabs the video without the system cursor
- * (the editor draws a smoothed one), while audio is recorded here and muxed in afterwards.
- * Resolves undefined when native capture is unavailable, so the caller can fall back.
+ * (the editor draws a smoothed one) and Rust records the system audio; the microphone and
+ * webcam are recorded here and everything is muxed together afterwards.
  */
-async function recordNative(cfg: RecordStart): Promise<Project | null | undefined> {
-  const audio = await openAudio(cfg);
-  const native = await window.zinc.nativeStart(cfg.displayId, cfg.crop, cfg.kind === 'window' ? cfg.sourceId : undefined);
+async function recordNative(cfg: RecordStart): Promise<Project | null> {
+  const mic = await openMic(cfg);
+  let native: { startedAt: number } | null;
+  try {
+    native = await window.zinc.nativeStart(cfg.displayId, cfg.crop, cfg.kind === 'window' ? cfg.sourceId : undefined, cfg.systemAudio);
+  } catch (err) {
+    mic?.close();
+    throw err;
+  }
   if (!native) {
-    audio?.close();
-    return undefined;
+    mic?.close();
+    throw new Error('Não foi possível iniciar a captura de tela.');
   }
   const cam = await openWebcam(cfg.cameraId, cfg.cameraHeight);
 
-  const chunks: Blob[] = [];
   let audioStartedAt = native.startedAt;
   let rec: MediaRecorder | null = null;
+  let audioDisk: Awaited<ReturnType<typeof streamToDisk>> | null = null;
   let recStopped: Promise<void> = Promise.resolve();
-  if (audio) {
-    rec = new MediaRecorder(audio.stream, { mimeType: 'audio/webm;codecs=opus' });
-    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  if (mic) {
+    rec = new MediaRecorder(mic.stream, { mimeType: 'audio/webm;codecs=opus' });
+    audioDisk = await streamToDisk(rec);
     recStopped = new Promise((resolve) => (rec!.onstop = () => resolve()));
     const started = new Promise<void>((resolve) => (rec!.onstart = () => resolve()));
     rec.start(1000);
@@ -143,15 +117,18 @@ async function recordNative(cfg: RecordStart): Promise<Project | null | undefine
   const grabStopped = cancelled ? window.zinc.nativeDiscard() : window.zinc.nativeStop();
   if (rec && rec.state !== 'inactive') rec.stop();
   await recStopped;
-  audio?.close();
+  mic?.close();
   const webcam = (await cam?.finish(!cancelled)) ?? null;
   await grabStopped;
   const tracking = await window.zinc.recordingFinished();
-  if (cancelled) return null;
+  if (cancelled) {
+    await audioDisk?.abort();
+    return null;
+  }
 
-  const audioBuf = chunks.length ? await new Blob(chunks, { type: 'audio/webm' }).arrayBuffer() : null;
+  const audioToken = (await audioDisk?.finish()) ?? null;
   return window.zinc.nativeSave(
-    audioBuf,
+    audioToken,
     (audioStartedAt - native.startedAt) / 1000,
     {
       name: projectName(),
@@ -173,103 +150,15 @@ async function recordNative(cfg: RecordStart): Promise<Project | null | undefine
 
 /**
  * Runs one recording requested by the capture toolbar. Lives in the (hidden) main
- * window; the floating bar stops or cancels it through IPC. Resolves with the saved
- * project, or null when the recording was discarded.
+ * window; the floating bar stops or cancels it through the Rust side. Resolves with the
+ * saved project, or null when the recording was discarded.
  */
 export async function record(cfg: RecordStart): Promise<Project | null> {
   try {
-    const project = await recordNative(cfg);
-    if (project !== undefined) return project;
+    return await recordNative(cfg);
   } catch (err) {
     await window.zinc.nativeDiscard().catch(() => {});
-    await window.zinc.recordingFinished();
-    throw err;
-  }
-  let cleanup = () => {};
-  try {
-    await window.zinc.prepareCapture(cfg.sourceId, cfg.systemAudio);
-    const display = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: { ideal: 60 }, width: { ideal: cfg.size.width }, height: { ideal: cfg.size.height } },
-      audio: cfg.systemAudio,
-    });
-
-    // Mix system audio + microphone into a single track (MediaRecorder takes one).
-    const audioCtx = new AudioContext();
-    const mixDest = audioCtx.createMediaStreamDestination();
-    let hasAudio = false;
-    if (display.getAudioTracks().length) {
-      audioCtx.createMediaStreamSource(new MediaStream(display.getAudioTracks())).connect(mixDest);
-      hasAudio = true;
-    }
-    let mic: MediaStream | null = null;
-    if (cfg.micId) {
-      mic = await navigator.mediaDevices.getUserMedia({
-        audio: { deviceId: { exact: cfg.micId }, echoCancellation: true, noiseSuppression: true },
-      });
-      audioCtx.createMediaStreamSource(mic).connect(mixDest);
-      hasAudio = true;
-    }
-    const stream = new MediaStream([...display.getVideoTracks(), ...(hasAudio ? mixDest.stream.getAudioTracks() : [])]);
-    cleanup = () => {
-      display.getTracks().forEach((t) => t.stop());
-      mic?.getTracks().forEach((t) => t.stop());
-      audioCtx.close();
-    };
-
-    const chunks: Blob[] = [];
-    const rec = new MediaRecorder(stream, { mimeType: pickMime(), videoBitsPerSecond: 25_000_000 });
-    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-
-    let cancelled = false;
-    const offStop = window.zinc.onStop(() => rec.state !== 'inactive' && rec.stop());
-    const offCancel = window.zinc.onCancel(() => {
-      cancelled = true;
-      if (rec.state !== 'inactive') rec.stop();
-    });
-    // The user can also end the capture from Windows' own UI.
-    display.getVideoTracks()[0].onended = () => rec.state !== 'inactive' && rec.stop();
-
-    let startedAt = 0;
-    const stopped = new Promise<void>((resolve) => (rec.onstop = () => resolve()));
-    rec.onstart = () => {
-      startedAt = Date.now();
-      window.zinc.recordingStarted(cfg.kind === 'window' ? '' : cfg.displayId, startedAt);
-    };
-    rec.start(1000);
-    const cam = await openWebcam(cfg.cameraId, cfg.cameraHeight);
-    await stopped;
-    offStop();
-    offCancel();
-
-    const duration = (Date.now() - startedAt) / 1000;
-    cleanup();
-    const webcam = (await cam?.finish(!cancelled)) ?? null;
-    const tracking = await window.zinc.recordingFinished();
-    if (cancelled) return null;
-
-    const tracked = cfg.kind !== 'window';
-    const cursor: CursorSample[] = tracked ? toCrop(tracking.cursor, cfg.crop) : [];
-    const clicks: ClickSample[] = tracked ? toCrop(tracking.clicks, cfg.crop) : [];
-    const blob = new Blob(chunks, { type: 'video/webm' });
-    return await window.zinc.saveProject(
-      await blob.arrayBuffer(),
-      {
-        name: projectName(),
-        duration,
-        tracked,
-        cursor,
-        clicks,
-        keys: tracking.keys,
-        pauses: tracking.pauses,
-        crop: cfg.crop,
-        display: tracking.display,
-        ...(webcam ? webcamMeta(cam, startedAt) : {}),
-      },
-      webcam,
-    );
-  } catch (err) {
-    cleanup();
-    await window.zinc.recordingFinished();
+    await window.zinc.recordingFinished().catch(() => {});
     throw err;
   }
 }

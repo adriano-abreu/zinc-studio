@@ -1,3 +1,4 @@
+import './bridge';
 import { useEffect, useState } from 'react';
 import type { QuickRequest } from './types';
 import { createRoot } from 'react-dom/client';
@@ -29,7 +30,9 @@ function App() {
           // Opens the mini player (Settings → Export), with the editor loading behind it.
           window.zinc.projectRecorded(project?.id ?? null);
         } catch (err) {
-          setStatus({ saving: false, error: err instanceof Error ? err.message : String(err) });
+          const message = err instanceof Error ? err.message : String(err);
+          setStatus({ saving: false, error: message });
+          window.zinc.recordingFailed(message);
           window.zinc.showProjects();
         }
       }),
@@ -38,7 +41,12 @@ function App() {
 
   useEffect(() => {
     const offs = [
-      window.zinc.onQuickRun(setQuick),
+      // The mini player exports the project already open; the CLI may name any project.
+      window.zinc.onQuickRun((req) => {
+        setProjectId(req.projectId);
+        setQuick(req);
+      }),
+      window.zinc.onOpenProject(setProjectId),
       // "Excluir" in the mini player: close the editor first, then move the folder to the Recycle Bin.
       window.zinc.onProjectDiscard(async (id) => {
         setProjectId((cur) => (cur === id ? null : cur));
@@ -53,6 +61,8 @@ function App() {
       }
     };
     window.addEventListener('keydown', onKey);
+    // Listeners are registered (in order, over the same IPC): the CLI may drive this window now.
+    window.zinc.mainReady();
     return () => {
       offs.forEach((off) => off());
       window.removeEventListener('keydown', onKey);

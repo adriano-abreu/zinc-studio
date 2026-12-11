@@ -3,7 +3,14 @@ import { Icon } from './icons';
 import { loadPrefs } from './prefs';
 import type { Crop } from './types';
 
-type Info = { index: number; count: number; width: number; height: number; primary: boolean };
+type Info = { name: string | null; count: number; width: number; height: number; primary: boolean };
+
+/** Monitor model ("DELL U2720Q") rather than a number: our order never matched Windows' numbering. */
+function screenLabel(info: Info) {
+  if (info.count <= 1) return 'Tela inteira';
+  const name = info.name ?? (info.primary ? 'Tela principal' : 'Outra tela');
+  return info.primary && info.name ? `${name} · principal` : name;
+}
 
 /** Full-screen picker shown on every display: hover a screen, or drag an area. */
 export function Overlay({ mode, displayId }: { mode: 'screen' | 'area'; displayId: string }) {
@@ -26,7 +33,7 @@ export function Overlay({ mode, displayId }: { mode: 'screen' | 'area'; displayI
       {hover && info && (
         <div className="overlay-card">
           <Icon name="monitor" size={28} />
-          <strong>{info.count > 1 ? `Tela ${info.index}${info.primary ? ' · principal' : ''}` : 'Tela inteira'}</strong>
+          <strong>{screenLabel(info)}</strong>
           <span className="muted">
             {info.width} × {info.height}
           </span>

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Zinc Studio",
+  "version": "0.4.0",
+  "identifier": "com.adriano.zincstudio",
+  "build": {
+    "frontendDist": "../dist/renderer",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "npx vite --port 5173 --strictPort",
+    "beforeBuildCommand": "npx vite build && cargo build --release --manifest-path cli/Cargo.toml"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "resources": {
+      "../vendor/ffmpeg.exe": "ffmpeg.exe",
+      "../assets/wallpapers/": "wallpapers/",
+      "../src/renderer/media/": "media/",
+      "../cli/target/release/zinc.exe": "zinc.exe"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico"
+      }
+    }
+  }
+}

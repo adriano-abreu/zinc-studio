@@ -2,12 +2,18 @@ import { useEffect, useState } from 'react';
 import { ColorInput, Section, Segmented, Slider, Toggle } from './controls';
 import { Icon } from './icons';
 import { DEFAULT_LOOK, loadPresets, lookOf, randomColor, randomGradient, savePresets, type Preset } from './look';
+import { POINTER_GROUPS, ZINC } from './cursors';
 import { ASPECTS, BACKGROUNDS } from './render';
-import type { Edits, Look, Mask, Project, Segment, WallpaperGroup, Zoom } from './types';
+import { SILK_PALETTES, silkCss } from './silk';
+import { activeSteps, DEFAULT_TUTORIAL, stepCaption } from './tutorial';
+import { formatTime } from './format';
+import { keptLength, musicSpan } from './segments';
+import type { Edits, Look, Mask, Music, Project, Segment, Step, Tutorial, WallpaperGroup, Zoom } from './types';
 
-export type Tab = 'bg' | 'frame' | 'cursor' | 'motion' | 'webcam' | 'audio' | 'keys' | 'color' | 'presets';
+export type Tab = 'tutorial' | 'bg' | 'frame' | 'cursor' | 'motion' | 'webcam' | 'audio' | 'keys' | 'color' | 'presets';
 
 const TABS: { id: Tab; icon: string; label: string }[] = [
+  { id: 'tutorial', icon: 'notes', label: 'Tutorial' },
   { id: 'bg', icon: 'image', label: 'Fundo' },
   { id: 'frame', icon: 'window', label: 'Moldura' },
   { id: 'cursor', icon: 'cursor', label: 'Cursor' },
@@ -30,12 +36,18 @@ type Props = {
   setLook: (patch: Partial<Look>) => void;
   onAutoZooms: () => void;
   onAttachMusic: () => void;
+  /** The music block is selected on the timeline. */
+  musicSelected: boolean;
   zoom: Zoom | null;
   segment: Segment | null;
   mask: Mask | null;
   zoomActions: { update: (p: Partial<Zoom>) => void; applyAll: () => void; duplicate: () => void; split: () => void; remove: () => void };
   segmentActions: { update: (p: Partial<Segment>) => void; speedAll: () => void; merge: (dir: -1 | 1) => void; remove: () => void; canMerge: [boolean, boolean]; canRemove: boolean };
   maskActions: { update: (p: Partial<Mask>) => void; duplicate: () => void; remove: () => void };
+  step: Step | null;
+  stepActions: { update: (p: Partial<Step>) => void; remove: () => void };
+  onGenerateSteps: () => void;
+  onSelectStep: (s: Step) => void;
   onCloseSelection: () => void;
 };
 
@@ -44,6 +56,8 @@ export function Inspector(p: Props) {
   if (p.zoom) return <ZoomPanel {...p} zoom={p.zoom} />;
   if (p.segment) return <SegmentPanel {...p} segment={p.segment} />;
   if (p.mask) return <MaskPanel {...p} mask={p.mask} />;
+  if (p.step) return <StepPanel {...p} step={p.step} />;
+  if (p.musicSelected && edits.music) return <MusicPanel {...p} music={edits.music} />;
 
   const tabs = TABS.filter((t) => t.id !== 'webcam' || project.webcam);
   return (
@@ -56,6 +70,7 @@ export function Inspector(p: Props) {
         ))}
       </nav>
       <div className="inspector-body">
+        {p.tab === 'tutorial' && <TutorialTab edits={edits} project={project} set={set} onGenerate={p.onGenerateSteps} onSelect={p.onSelectStep} />}
         {p.tab === 'bg' && <BackgroundTab edits={edits} set={set} setLook={setLook} />}
         {p.tab === 'frame' && <FrameTab edits={edits} setLook={setLook} />}
         {p.tab === 'cursor' && <CursorTab edits={edits} project={project} setLook={setLook} />}
@@ -72,12 +87,13 @@ export function Inspector(p: Props) {
 
 type LookProps = { edits: Edits; setLook: (patch: Partial<Look>) => void };
 
-type BgTab = 'wallpaper' | 'gradient' | 'color' | 'image';
+type BgTab = 'wallpaper' | 'gradient' | 'color' | 'image' | 'silk';
 
 const SOLIDS = ['#000000', '#18181b', '#3f3f46', '#a1a1aa', '#fafafa', '#7f1d1d', '#c2410c', '#ca8a04', '#15803d', '#0e7490', '#1d4ed8', '#6d28d9', '#be185d', '#fecaca', '#fde68a', '#bbf7d0', '#bae6fd', '#e9d5ff'];
 
 function bgTabOf(e: Edits): BgTab {
   if (e.background === 'custom') return e.bgWallpaper ? 'wallpaper' : 'image';
+  if (e.background === 'silk') return 'silk';
   if (e.background === 'color' || BACKGROUNDS.find((b) => b.id === e.background)?.css.startsWith('#')) return 'color';
   return 'gradient';
 }
@@ -89,6 +105,9 @@ function BackgroundTab({ edits, set, setLook }: LookProps & { set: Props['set'] 
   const gradients = BACKGROUNDS.filter((b) => !b.css.startsWith('#'));
   const solids = BACKGROUNDS.filter((b) => b.css.startsWith('#'));
   const userImage = edits.background === 'custom' && !edits.bgWallpaper ? edits.customBackground : null;
+  const silk = edits.silk;
+  const setSilk = (patch: Partial<Look['silk']>) => setLook({ background: 'silk', silk: { ...silk, ...patch } });
+  const setSilkColor = (i: number, v: string) => setSilk({ colors: silk.colors.map((c, k) => (k === i ? v : c)) as Look['silk']['colors'] });
 
   return (
     <>
@@ -103,7 +122,7 @@ function BackgroundTab({ edits, set, setLook }: LookProps & { set: Props['set'] 
         }
       >
         <div className="segmented small bg-tabs">
-          {([['wallpaper', 'Wallpaper'], ['gradient', 'Gradiente'], ['color', 'Cor'], ['image', 'Imagem']] as const).map(([k, l]) => (
+          {([['wallpaper', 'Wallpaper'], ['gradient', 'Gradiente'], ['color', 'Cor'], ['image', 'Imagem'], ['silk', 'Seda']] as const).map(([k, l]) => (
             <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>
               {l}
             </button>
@@ -161,7 +180,32 @@ function BackgroundTab({ edits, set, setLook }: LookProps & { set: Props['set'] 
             />
           </label>
         )}
+
+        {tab === 'silk' && (
+          <div className="bg-grid">
+            {SILK_PALETTES.map((p) => (
+              <button
+                key={p.label}
+                title={p.label}
+                className={`swatch ${edits.background === 'silk' && silk.colors.join() === p.colors.join() ? 'on' : ''}`}
+                style={{ background: silkCss(p.colors) }}
+                onClick={() => setSilk({ colors: p.colors })}
+              />
+            ))}
+          </div>
+        )}
       </Section>
+
+      {tab === 'silk' && (
+        <Section title="Seda animada" action={<button className="icon-btn" title="Outra semente" onClick={() => setSilk({ seed: Math.round(Math.random() * 1000) / 100 })}><Icon name="dice" /></button>}>
+          <ColorInput label="Fundo" value={silk.colors[0]} onChange={(v) => setSilkColor(0, v)} />
+          <ColorInput label="Meio" value={silk.colors[1]} onChange={(v) => setSilkColor(1, v)} />
+          <ColorInput label="Brilho" value={silk.colors[2]} onChange={(v) => setSilkColor(2, v)} />
+          <Slider label="Escala" value={silk.scale} min={0.4} max={4} step={0.1} onChange={(v) => setSilk({ scale: v })} format={(v) => v.toFixed(1)} />
+          <Slider label="Velocidade" value={silk.speed} min={0} max={2} step={0.05} onChange={(v) => setSilk({ speed: v })} format={(v) => `${v.toFixed(2)}×`} />
+          <Slider label="Semente" value={silk.seed} min={0} max={10} step={0.01} onChange={(v) => setSilk({ seed: v })} format={(v) => v.toFixed(2)} />
+        </Section>
+      )}
 
       {tab === 'gradient' && edits.background === 'gradient' && (
         <Section title="Gradiente personalizado" action={<button className="icon-btn" title="Cores aleatórias" onClick={() => setLook({ bgGradient: randomGradient() })}><Icon name="dice" /></button>}>
@@ -292,12 +336,47 @@ function FrameTab({ edits, setLook }: LookProps) {
   );
 }
 
+const ZINC_STYLES = [
+  ['arrow', 'Seta clara'],
+  ['arrow-dark', 'Seta escura'],
+  ['dot', 'Ponto'],
+] as const;
+
+/** The editor's own arrows, then every arrow of every cursor set. */
+function CursorPicker({ edits, setLook }: Pick<LookProps, 'edits' | 'setLook'>) {
+  const zinc = edits.cursorPointer === ZINC;
+  return (
+    <div className="cursor-picker">
+      <div className="cursor-group">Zinc</div>
+      <div className="cursor-grid">
+        {ZINC_STYLES.map(([style, label]) => (
+          <button key={style} title={label} className={`swatch cursor-tile ${zinc && edits.cursorStyle === style ? 'on' : ''}`} onClick={() => setLook({ cursorPointer: ZINC, cursorStyle: style })}>
+            <span className={`zinc-cursor ${style}`} />
+          </button>
+        ))}
+      </div>
+      {POINTER_GROUPS.map((g) => (
+        <div key={g.set}>
+          <div className="cursor-group">{g.label}</div>
+          <div className="cursor-grid">
+            {g.items.map((it) => (
+              <button key={it.id} title={`${g.label} ${it.id.split('-').pop()}`} className={`swatch cursor-tile ${edits.cursorPointer === it.id ? 'on' : ''}`} onClick={() => setLook({ cursorPointer: it.id })}>
+                <img src={it.url} alt="" loading="lazy" draggable={false} />
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function CursorTab({ edits, project, setLook }: LookProps & { project: Project }) {
   return (
     <>
       {project.cursorHidden ? (
         <Section title="Cursor">
-          <Segmented label="Estilo" value={edits.cursorStyle} options={[['arrow', 'Seta'], ['arrow-dark', 'Escura'], ['dot', 'Ponto']] as const} onChange={(v) => setLook({ cursorStyle: v })} />
+          <CursorPicker edits={edits} setLook={setLook} />
           <Slider label="Tamanho" value={edits.cursorSize} min={0} max={3} step={0.05} onChange={(v) => setLook({ cursorSize: v })} format={(v) => (v ? `${v.toFixed(1)}×` : 'oculto')} />
           <Segmented label="Animação" value={edits.cursorMotion} options={[['smooth', 'Suave'], ['medium', 'Médio'], ['rapid', 'Rápido'], ['none', 'Nenhum']] as const} onChange={(v) => setLook({ cursorMotion: v })} />
           <Toggle label="Remover tremidas" checked={edits.removeShakes} onChange={(v) => setLook({ removeShakes: v })} hint="Ignora movimentos minúsculos da mão" />
@@ -393,7 +472,58 @@ function AudioTab({ edits, set, setLook, onAttach }: LookProps & { set: Props['s
             <Icon name="music" /> Adicionar música…
           </button>
         )}
-        <p className="muted small">A música toca em loop por todo o vídeo editado.</p>
+        <p className="muted small">A música aparece numa faixa da timeline: arraste para mudar onde começa e use as bordas para cortar o começo ou o fim. Se acabar antes, ela recomeça.</p>
+      </Section>
+    </>
+  );
+}
+
+function TutorialTab({ edits, project, set, onGenerate, onSelect }: { edits: Edits; project: Project; set: Props['set']; onGenerate: () => void; onSelect: (s: Step) => void }) {
+  const tu = edits.tutorial;
+  const setTu = (patch: Partial<Tutorial>) => set('tutorial', { ...DEFAULT_TUTORIAL, ...tu, ...patch });
+  const shown = activeSteps(edits);
+  if (!tu?.steps.length) {
+    return (
+      <Section title="Tutorial">
+        <p className="muted small">Transforma a gravação num passo a passo: cada clique vira um passo, com um selecionador em volta do que foi clicado e uma legenda.</p>
+        {project.tracked ? (
+          <button className="btn subtle full" onClick={onGenerate}>
+            <Icon name="sparkle" /> Criar passos pelos cliques
+          </button>
+        ) : (
+          <p className="muted small">Esta gravação não tem cliques registrados. Grave pelo Zinc Studio para gerar os passos.</p>
+        )}
+      </Section>
+    );
+  }
+  return (
+    <>
+      <Section title="Tutorial">
+        <Toggle label="Modo tutorial" checked={tu.enabled} onChange={(v) => setTu({ enabled: v })} />
+        <p className="muted small">Clique num passo para escrever a legenda dele e ajustar o selecionador no vídeo.</p>
+        <div className="step-list">
+          {[...tu.steps].sort((a, b) => a.t - b.t).map((s) => {
+            const i = shown.indexOf(s);
+            return (
+              <button key={s.id} className={`step-row ${i < 0 ? 'off' : ''}`} onClick={() => onSelect(s)}>
+                <span className="step-num">{i < 0 ? '–' : i + 1}</span>
+                <span className="ellipsis">{stepCaption(s, Math.max(0, i))}</span>
+              </button>
+            );
+          })}
+        </div>
+        <button className="btn ghost small" onClick={onGenerate}>
+          <Icon name="restart" /> Recriar passos pelos cliques
+        </button>
+      </Section>
+      <Section title="Elementos">
+        <Toggle label="Selecionador" checked={tu.selector} onChange={(v) => setTu({ selector: v })} hint="Contorno azul que se desenha em volta do que vai ser clicado" />
+        {tu.selector && <Slider label="Escurecer o resto" value={tu.dim} min={0} max={1} step={0.05} onChange={(v) => setTu({ dim: v })} format={pctf} />}
+        <Toggle label="Legenda do passo" checked={tu.caption} onChange={(v) => setTu({ caption: v })} />
+      </Section>
+      <Section title="Som">
+        <Toggle label="Som ao aparecer" checked={tu.popSound ?? true} onChange={(v) => setTu({ popSound: v })} hint="Um pop quando o selecionador e a legenda de cada passo surgem" />
+        {(tu.popSound ?? true) && <Slider label="Volume" value={tu.popVolume ?? DEFAULT_TUTORIAL.popVolume!} min={0} max={1} step={0.05} onChange={(v) => setTu({ popVolume: v })} format={pctf} />}
       </Section>
     </>
   );
@@ -538,6 +668,55 @@ function SegmentPanel({ segment, project, segmentActions: a, onCloseSelection }:
           <button className="btn subtle small" disabled={!a.canMerge[1]} onClick={() => a.merge(1)}>Juntar com próximo</button>
         </div>
         <button className="btn subtle full danger" disabled={!a.canRemove} onClick={a.remove}><Icon name="trash" /> Excluir trecho</button>
+      </Section>
+    </aside>
+  );
+}
+
+function StepPanel({ step, edits, stepActions: a, onCloseSelection }: Props & { step: Step }) {
+  const i = activeSteps(edits).indexOf(step);
+  const n = Math.max(0, i);
+  return (
+    <aside className="inspector">
+      <PanelHead title={i < 0 ? 'Passo (oculto)' : `Passo ${i + 1}`} onClose={onCloseSelection} />
+      <Section title="Legenda">
+        <label className="field">
+          <span className="label">Texto</span>
+          <input className="text-input" value={step.caption} placeholder={stepCaption({ ...step, caption: '' }, n)} onChange={(e) => a.update({ caption: e.target.value })} />
+        </label>
+      </Section>
+      <Section title="Selecionador">
+        <p className="muted small">Arraste o retângulo azul no vídeo para cobrir o botão ou a área clicada; use os cantos para redimensionar.</p>
+      </Section>
+      <Section title="Ações">
+        <Toggle label="Ativo" checked={!step.disabled} onChange={(v) => a.update({ disabled: !v })} />
+        <button className="btn subtle full danger" onClick={a.remove}><Icon name="trash" /> Remover passo</button>
+      </Section>
+    </aside>
+  );
+}
+
+function MusicPanel({ music: m, edits, set, onCloseSelection }: Props & { music: Music }) {
+  const span = musicSpan(m, keptLength(edits.segments));
+  const whole = m.start == null && m.end == null && !m.offset;
+  return (
+    <aside className="inspector">
+      <PanelHead title="Música" onClose={onCloseSelection} />
+      <Section title={m.name}>
+        <Slider label="Volume" value={m.volume} min={0} max={1} step={0.02} onChange={(v) => set('music', { ...m, volume: v })} format={pctf} />
+        <Toggle label="Entrada e saída suaves" checked={m.fade} onChange={(v) => set('music', { ...m, fade: v })} />
+      </Section>
+      <Section title="Tempo">
+        <div className="row"><span className="label">Começa em</span><span className="muted">{formatTime(span.start, true)}</span></div>
+        <div className="row"><span className="label">Termina em</span><span className="muted">{m.end == null ? 'fim do vídeo' : formatTime(span.end, true)}</span></div>
+        <div className="row"><span className="label">Corte no início da música</span><span className="muted">{formatTime(span.offset, true)}</span></div>
+        <p className="muted small">Arraste o bloco na timeline para mover; encostado na borda do vídeo, ele desliza a música para escolher o trecho que toca. Use as bordas para cortar, ou clique com o botão direito para começar ou terminar no cursor.</p>
+        <button className="btn subtle full" disabled={whole} onClick={() => set('music', { ...m, start: undefined, end: undefined, offset: undefined })}>
+          Ocupar o vídeo inteiro
+        </button>
+      </Section>
+      <Section title="Ações">
+        <button className="btn subtle full danger" onClick={() => { set('music', null); onCloseSelection(); }}><Icon name="trash" /> Remover música</button>
       </Section>
     </aside>
   );

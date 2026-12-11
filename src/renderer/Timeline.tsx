@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { formatSpan, formatTime } from './format';
 import { Icon } from './icons';
-import { editedTime, keptLength, mergeWith, MIN_SEGMENT, segLength, segmentAt, sourceTime } from './segments';
-import type { ClickSample, Edits, Mask, Segment, Zoom } from './types';
+import { editedTime, keptLength, mergeWith, MIN_SEGMENT, musicSpan, segLength, segmentAt, sourceTime } from './segments';
+import { activeSteps } from './tutorial';
+import type { ClickSample, Edits, Mask, Music, Segment, Zoom } from './types';
 
-export type Selection = { kind: 'zoom' | 'segment' | 'mask'; id: string } | null;
+export type Selection = { kind: 'zoom' | 'segment' | 'mask' | 'step' | 'music'; id: string } | null;
 
 type Props = {
   duration: number;
@@ -17,12 +18,15 @@ type Props = {
   clicks: ClickSample[];
   /** Audio peaks over the whole source, 0..1. */
   peaks: Float32Array | null;
+  /** The background music's peaks and length in seconds, once it is decoded. */
+  musicWave: { peaks: Float32Array | null; duration: number } | null;
   selection: Selection;
   onScale: (scale: number) => void;
   onSeek: (t: number) => void;
   onSegments: (segments: Segment[]) => void;
   onZooms: (zooms: Zoom[]) => void;
   onMasks: (masks: Mask[]) => void;
+  onMusic: (music: Music) => void;
   onSelect: (s: Selection) => void;
   onAddZoom: (t: number) => void;
   onAddMask: (t: number) => void;
@@ -41,7 +45,7 @@ type Block = { id: string; start: number; end: number };
  */
 export function Timeline(props: Props) {
   const { duration, time, playing, scale, edits, clicks, selection, peaks } = props;
-  const { onScale, onSeek, onSegments, onZooms, onMasks, onSelect, onAddZoom, onAddMask, onContext } = props;
+  const { onScale, onSeek, onSegments, onZooms, onMasks, onMusic, onSelect, onAddZoom, onAddMask, onContext } = props;
   const segs = edits.segments;
   const total = keptLength(segs);
   const ed = (t: number) => editedTime(segs, t);
@@ -145,6 +149,38 @@ export function Timeline(props: Props) {
       apply(list.map((o) => (o.id === b.id ? { ...o, start, end } : o)));
     });
   }
+
+  // The music lives in edited time already. Dragging it moves the whole block; once the
+  // block meets an edge of the video the song slides under it instead, which picks the
+  // part of the song that plays. The left edge trims the front of the song (the offset
+  // follows), the right edge sets where it stops.
+  const moveMusic = (e: React.PointerEvent, m: Music, edge: 'start' | 'end' | 'body') => {
+    onSelect({ kind: 'music', id: 'music' });
+    const { start, end, offset } = musicSpan(m, total);
+    drag(e, (dt) => {
+      let s = start;
+      let en = end;
+      let off = offset;
+      if (edge === 'start') {
+        s = Math.min(Math.max(0, start - offset, start + dt), end - MIN_BLOCK);
+        off = offset + (s - start);
+      } else if (edge === 'end') en = Math.max(Math.min(total, end + dt), start + MIN_BLOCK);
+      else {
+        const len = end - start;
+        s = start + dt;
+        if (s < 0) {
+          off = offset - s;
+          s = 0;
+        } else if (s + len > total) {
+          off = Math.max(0, offset - (s + len - total));
+          s = total - len;
+        }
+        en = s + len;
+      }
+      // Reaching the end of the video means "until the end", so it keeps up with later cuts.
+      onMusic({ ...m, start: s, end: en >= total - 0.02 ? undefined : en, offset: off });
+    });
+  };
 
   // Trimming a segment edge changes its source range; the pieces after it ripple along.
   const trimEdge = (e: React.PointerEvent, seg: Segment, which: 'start' | 'end') => {
@@ -263,6 +299,22 @@ export function Timeline(props: Props) {
             .map((c, i) => (
               <span key={i} className="click-mark" style={{ left: pct(ed(c.t)) }} />
             ))}
+          {activeSteps(edits).map((s, i) => (
+            <button
+              key={s.id}
+              className={`step-pin ${isSel('step', s.id) ? 'on' : ''}`}
+              style={{ left: pct(ed(s.t)) }}
+              title={`Passo ${i + 1}`}
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.stopPropagation();
+                onSelect({ kind: 'step', id: s.id });
+                onSeek(s.t);
+              }}
+            >
+              {i + 1}
+            </button>
+          ))}
           {cuts.map((c) => (
             <div
               key={c.key}
@@ -321,11 +373,79 @@ export function Timeline(props: Props) {
           {!edits.masks.length && <span className="track-hint">Dois cliques para adicionar uma máscara (desfoque ou destaque)</span>}
         </div>
 
+        {edits.music && (() => {
+          const m = edits.music;
+          const span = musicSpan(m, total);
+          return (
+            <div className="track music-track" onPointerDown={(e) => e.button === 0 && onSelect(null)}>
+              {props.musicWave?.peaks && (() => {
+                // Faded, outside the block: the part trimmed off the front, and what would play past its end.
+                const wave = props.musicWave as { peaks: Float32Array; duration: number };
+                const headFrom = Math.max(0, span.start - span.offset);
+                return (
+                  <>
+                    {span.start - headFrom > 0.05 && (
+                      <div className="music-ghost" style={{ left: pct(headFrom), width: pct(span.start - headFrom) }}>
+                        <MusicWave wave={wave} offset={span.offset - (span.start - headFrom)} length={span.start - headFrom} />
+                      </div>
+                    )}
+                    {total - span.end > 0.05 && (
+                      <div className="music-ghost" style={{ left: pct(span.end), width: pct(total - span.end) }}>
+                        <MusicWave wave={wave} offset={span.offset + (span.end - span.start)} length={total - span.end} />
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+              <div
+                className={`block music-block ${isSel('music', 'music') ? 'selected' : ''}`}
+                style={{ left: pct(span.start), width: pct(span.end - span.start) }}
+                onPointerDown={(e) => moveMusic(e, m, 'body')}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onContextMenu={context({ kind: 'music', id: 'music' })}
+              >
+                {props.musicWave?.peaks && <MusicWave wave={props.musicWave as { peaks: Float32Array; duration: number }} offset={span.offset} length={span.end - span.start} />}
+                <div className="handle left" onPointerDown={(e) => moveMusic(e, m, 'start')} />
+                <span>
+                  <span className="block-title">Música</span>
+                  <span className="block-meta">
+                    <Icon name="music" size={11} /> {m.name}
+                  </span>
+                </span>
+                <div className="handle right" onPointerDown={(e) => moveMusic(e, m, 'end')} />
+              </div>
+            </div>
+          );
+        })()}
+
         <div className="playhead" style={{ left: pct(head) }}>
           <div className="playhead-knob" onPointerDown={scrub} />
         </div>
       </div>
     </div>
+  );
+}
+
+/** The song under the music block: from `offset`, looping when the song runs out. */
+function MusicWave({ wave, offset, length }: { wave: { peaks: Float32Array; duration: number }; offset: number; length: number }) {
+  const d = useMemo(() => {
+    const { peaks, duration } = wave;
+    const n = Math.max(1, Math.min(600, Math.round(length * 20)));
+    let path = '';
+    for (let i = 0; i < n; i++) {
+      const a = offset + (i / n) * length;
+      const b = offset + ((i + 1) / n) * length;
+      let m = 0;
+      for (let t = a; t < b; t += duration / peaks.length) m = Math.max(m, peaks[Math.floor(((t % duration) / duration) * peaks.length)] ?? 0);
+      const h = Math.max(2, Math.sqrt(m) * 80);
+      path += `M${i + 0.15} 100V${100 - h}h0.7V100Z`;
+    }
+    return { path, n };
+  }, [wave, offset, length]);
+  return (
+    <svg className="waveform" viewBox={`0 0 ${d.n} 100`} preserveAspectRatio="none" aria-hidden>
+      <path d={d.path} />
+    </svg>
   );
 }
 

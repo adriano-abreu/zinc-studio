@@ -11,7 +11,8 @@
 </p>
 
 <p align="center">
-  <img alt="Electron + React + TypeScript" src="https://img.shields.io/badge/Electron%20%C2%B7%20React%20%C2%B7%20TypeScript-3178c6?style=flat-square&logo=typescript&logoColor=white">
+  <img alt="Rust + Tauri 2" src="https://img.shields.io/badge/Rust%20%C2%B7%20Tauri%202-b7410e?style=flat-square&logo=rust&logoColor=white">
+  <img alt="React + TypeScript" src="https://img.shields.io/badge/React%20%C2%B7%20TypeScript-3178c6?style=flat-square&logo=typescript&logoColor=white">
   <img alt="Windows 10 · 11" src="https://img.shields.io/badge/Windows%2010%20%C2%B7%2011-nativo-2f7bf5?style=flat-square&logo=windows">
   <img alt="Licença: MIT" src="https://img.shields.io/badge/licen%C3%A7a-MIT-3a3a3a?style=flat-square">
   <img alt="Status: alfa" src="https://img.shields.io/badge/status-alfa-d69e2e?style=flat-square">
@@ -23,6 +24,7 @@
   <a href="#tudo-o-que-vem-na-caixa">Na caixa</a> ·
   <a href="#atalhos">Atalhos</a> ·
   <a href="#por-baixo-do-capô">Por baixo do capô</a> ·
+  <a href="#linha-de-comando-para-ias">Linha de comando</a> ·
   <a href="#comece-agora">Comece agora</a> ·
   <a href="#downloads">Downloads</a> ·
   <a href="#feito-com-ia">Feito com IA</a>
@@ -34,6 +36,11 @@
 > **O Zinc Studio nasceu como um experimento:** recriar, com a ajuda de IA, a experiência de um gravador
 > de tela "premium" do macOS no Windows. Todo o código foi escrito do zero, em pares com o
 > [Claude Code](https://claude.com/claude-code).
+
+> [!TIP]
+> **Novidade na 0.4.0: o Zinc Studio agora é em Rust.** A parte nativa, que era Electron, foi reescrita em
+> Rust com [Tauri 2](https://tauri.app/) e usa o WebView2 do Windows em vez de levar um Chromium junto. O instalador
+> caiu de 228 MB (0.3.10) para 121 MB, e os projetos e configurações ficam na mesma pasta de antes.
 
 <br>
 
@@ -72,7 +79,7 @@
     </td>
     <td width="50%" valign="top">
       <h3>Zoom que entende o seu vídeo</h3>
-      Os zooms são criados sozinhos a partir dos cliques e aparecem na timeline, onde você pode mover, esticar, apagar ou criar novos. Cada zoom tem intensidade própria (1,1× a 3,5×), pode <b>seguir o mouse</b> ou ficar <b>travado em um ponto fixo</b>, e pode ser uma <b>lupa</b> redonda que amplia só o ponto de interesse.
+      Os zooms são criados sozinhos a partir dos cliques e aparecem na timeline, onde você pode mover, esticar, apagar ou criar novos. Cada zoom tem intensidade própria (1,1× a 3,5×), pode <b>seguir o mouse</b> ou ficar <b>travado em um ponto fixo</b>, e pode ser uma <b>lupa</b> redonda que amplia só o ponto de interesse. Dá ainda para <b>inclinar</b> a tela em perspectiva e tocar um som a cada zoom.
       <br><br>
       A câmera usa três perfis de movimento (<i>suave</i>, <i>ágil</i> e <i>lento</i>), com desfoque de movimento opcional. Como a gravação já está completa, ela antecipa o movimento do cursor em vez de correr atrás dele.
     </td>
@@ -86,7 +93,7 @@
     </td>
     <td width="50%" valign="top">
       <h3>Cliques que se veem</h3>
-      Uma onda ou círculo marca cada clique, com som de clique opcional, e um leve <b>pulso de zoom</b> dá peso à ação. O cursor desenhado tem três estilos, quatro níveis de suavidade, pode ser aumentado até 3×, inclinar ao se mover, remover tremidas e sumir quando fica parado. Os atalhos de teclado usados podem aparecer na tela.
+      Uma onda ou círculo marca cada clique, com som de clique opcional, e um leve <b>pulso de zoom</b> dá peso à ação. O cursor desenhado vem em vários conjuntos (macOS, toque, Halloween e mais), tem quatro opções de animação, pode ser aumentado até 3×, inclinar ao se mover, remover tremidas e sumir quando fica parado. Os atalhos de teclado usados podem aparecer na tela.
     </td>
   </tr>
   <tr>
@@ -103,8 +110,18 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <h3>Modo tutorial</h3>
+      Cada clique pode virar um <b>passo</b>: um contorno se desenha em volta do ponto, o resto da tela escurece e uma <b>legenda</b> explica a ação, com som opcional.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Feito para agentes de IA</h3>
+      O <code>zinc.exe</code> grava, lista projetos e exporta pelo terminal, com respostas em JSON. Veja a <a href="#linha-de-comando-para-ias">linha de comando</a>.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <h3>Um visual que vende o vídeo</h3>
-      Catorze fundos prontos, <b>182 wallpapers</b> em nove coleções (Energy, Glassmorphism, Iridescent, macOS, Midnight, Radiant, Raycast, Spring e Sunset), gradientes e cores próprios ou uma imagem sua com desfoque. Ajuste margem, cantos, borda interna, sombra e correção de cor, e escolha a proporção certa para YouTube, Instagram, Reels ou TikTok. Salve o visual em <b>predefinições</b> para reaproveitar nos próximos projetos.
+      Catorze fundos prontos, <b>182 wallpapers</b> em nove coleções (Energy, Glassmorphism, Iridescent, macOS, Midnight, Radiant, Raycast, Spring e Sunset), gradientes e cores próprios, a <b>seda animada</b> (um fundo em movimento) ou uma imagem sua com desfoque. Ajuste margem, cantos, borda interna, sombra e correção de cor, e escolha a proporção certa para YouTube, Instagram, Reels ou TikTok. Salve o visual em <b>predefinições</b> para reaproveitar nos próximos projetos.
     </td>
     <td width="50%" valign="top">
       <h3>Exporte para qualquer lugar</h3>
@@ -125,11 +142,11 @@
     </td>
     <td width="33%" valign="top">
       <h4>✂️ Edição</h4>
-      Zooms automáticos e manuais · Zoom seguindo o mouse, fixo ou lupa · Cortes, trechos e velocidade · Máscaras de desfoque e destaque · Desfazer/refazer · Timeline com zoom · Cursor suavizado · Onda, som e pulso no clique · Atalhos na tela · Redução de ruído e música · Paleta de comandos
+      Zooms automáticos e manuais · Zoom seguindo o mouse, fixo ou lupa · Cortes, trechos e velocidade · Máscaras de desfoque e destaque · Desfazer/refazer · Timeline com zoom · Cursor suavizado · Onda, som e pulso no clique · Atalhos na tela · Redução de ruído e música · Modo tutorial · Paleta de comandos
     </td>
     <td width="33%" valign="top">
       <h4>📦 Saída</h4>
-      MP4 (H.264 ou HEVC), GIF e quadro avulso · 720p a 4K · 24, 30 e 60 fps · 182 wallpapers em 9 coleções, fundos, gradientes e imagem própria · Margem, cantos, borda e sombra · Correção de cor · Proporções original, 16:9, 4:3, 1:1, 4:5, 3:4, 9:16 e livre · Predefinições · Biblioteca de projetos com busca e miniaturas
+      MP4 (H.264 ou HEVC), GIF e quadro avulso · 720p a 4K · 24, 30 e 60 fps · 182 wallpapers em 9 coleções, fundos, gradientes e imagem própria · Margem, cantos, borda e sombra · Correção de cor · Proporções original, 16:9, 4:3, 1:1, 4:5, 3:4, 9:16 e livre · Predefinições · Biblioteca de projetos com busca e miniaturas · Exportação pela linha de comando
     </td>
   </tr>
 </table>
@@ -158,41 +175,71 @@
 
 ## Por baixo do capô
 
+- **Rust + Tauri 2:** janelas, bandeja, atalhos globais, captura, projetos e ffmpeg ficam em Rust; a interface em React roda no WebView2 do Windows.
 - **Captura nativa:** a tela é gravada pelo `gfxcapture` (Windows Graphics Capture) do ffmpeg 8+, que deixa o cursor do sistema fora do vídeo mesmo com ponteiros grandes ou personalizados; o `ddagrab` (Desktop Duplication) fica como reserva. O ffmpeg vem junto com o app, e o encoder de hardware é detectado na inicialização, com `libx264` como reserva.
-- **Mouse e cliques:** o [`uiohook-napi`](https://github.com/SnosMe/uiohook-napi) registra o mouse globalmente durante a gravação, sincronizado com o início do vídeo.
+- **Mouse e teclado:** hooks de baixo nível do Windows (`WH_MOUSE_LL` e `WH_KEYBOARD_LL`), chamados direto do Rust, registram movimentos, cliques e teclas em sincronia com o início do vídeo.
+- **Áudio do sistema:** gravado por WASAPI loopback com o [`cpal`](https://github.com/RustAudio/cpal).
+- **Mídia sob demanda:** o protocolo interno `zinc-media` entrega ao editor só os pedaços do vídeo que estão sendo tocados, sem carregar o arquivo inteiro na memória.
 - **Motor de movimento:** câmera e cursor são guiados por molas amortecidas (massa, rigidez e amortecimento), simuladas uma vez sobre toda a timeline a 240 Hz. Por ser determinística, a simulação mostra o mesmo movimento ao arrastar, na prévia e na exportação.
 - **Um só renderizador:** a mesma função `drawFrame` desenha cada quadro no canvas da prévia e no canvas da exportação.
-- **Wallpapers:** as 182 imagens ficam em `assets/wallpapers` (copiadas para `resources/wallpapers` no instalador) e as miniaturas da galeria em `assets/wallpapers/.thumbs`, geradas pelo `scripts/extract-wallpapers.mjs`. O projeto guarda só a referência (`library:Coleção/arquivo.jpg`) e a imagem é recarregada ao abrir, então o `project.json` continua com poucos kilobytes.
+- **Wallpapers:** as 182 imagens ficam em `assets/wallpapers` (e vão junto no instalador) e as miniaturas da galeria em `assets/wallpapers/.thumbs`. O projeto guarda só a referência (`library:Coleção/arquivo.jpg`) e a imagem é recarregada ao abrir, então o `project.json` continua com poucos kilobytes.
 - **Exportação:** os trechos mantidos são renderizados em tempo real, gravados com `MediaRecorder` junto com o áudio original e convertidos pelo ffmpeg em MP4 ou GIF.
 - **Projetos locais:** cada gravação vira uma pasta em `%APPDATA%\Zinc Studio\projects`, com o vídeo, os dados do mouse e as suas edições. Nada sai do seu computador.
 
 ```
-src/
-├── main/        processo principal do Electron: janelas, bandeja, captura nativa, projetos, ffmpeg
-├── preload/     ponte segura (window.zinc) entre o Electron e a interface
-└── renderer/    interface em React: barra de gravação, editor, timeline, motor de movimento e exportação
+src-tauri/       parte nativa em Rust (Tauri 2)
+└── src/
+    ├── lib.rs         janelas, bandeja, atalhos, projetos e exportação
+    ├── capture.rs     captura de tela pelo ffmpeg e escolha do encoder
+    ├── tracking.rs    mouse, cliques e teclas
+    ├── loopback.rs    áudio do sistema
+    ├── media.rs       vídeo e áudio servidos ao editor, formas de onda
+    ├── control.rs     canal local usado pela linha de comando
+    └── win.rs         monitores, janelas e miniaturas (Win32)
+cli/             o zinc.exe, a linha de comando, também em Rust
+src/renderer/    interface em React: barra de gravação, editor, timeline, motor de movimento e exportação
 ```
+
+## Linha de comando (para IAs)
+
+O `zinc.exe` deixa agentes de IA e scripts gravarem e exportarem sem tocar na interface.
+Toda resposta é um JSON em stdout, e o app abre sozinho na bandeja quando preciso.
+
+```powershell
+zinc record start --window "Chrome" --mic   # começa a gravar e volta na hora
+zinc record stop                             # salva e devolve o projeto
+zinc export last --out C:\Videos\demo.mp4    # vídeo final com zoom, cursor e fundo
+```
+
+Todos os comandos e receitas estão em [docs/cli.md](docs/cli.md); `zinc help` mostra o resumo.
 
 ## Comece agora
 
-Você vai precisar do [Node.js](https://nodejs.org/) 22 ou mais recente, no Windows 10 ou 11.
+Você vai precisar, no Windows 10 ou 11, de:
+
+- [Node.js](https://nodejs.org/) 22 ou mais recente;
+- [Rust](https://rustup.rs/) estável, com as [Ferramentas de Build do Visual C++](https://visualstudio.microsoft.com/visual-cpp-build-tools/);
+- [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/), que já vem no Windows 11.
 
 ```sh
 git clone https://github.com/adriano-abreu/zinc-studio
 cd zinc-studio
 npm install
-npm start          # compila e abre o app
+npm run fetch:ffmpeg   # baixa o ffmpeg para vendor/
+npm run build:cli      # compila o zinc.exe
+npm start              # compila e abre o app
 ```
+
+O ffmpeg e o `zinc.exe` entram como recursos do app, por isso precisam existir antes do primeiro `npm start`.
+A primeira compilação do Rust demora alguns minutos; as seguintes são rápidas.
 
 Outros comandos:
 
 ```sh
-npm run typecheck  # checa os tipos do TypeScript
-npm run dist       # baixa o ffmpeg para vendor/ e gera o instalador do Windows em release/
-npm run extract:wallpapers -- "C:\caminho\app.asar"   # reextrai a biblioteca de wallpapers e as miniaturas
+npm run typecheck                                  # checa os tipos do TypeScript
+cargo test --manifest-path src-tauri/Cargo.toml    # testes da parte em Rust
+npm run dist                                       # gera o instalador em src-tauri/target/release/bundle/nsis/
 ```
-
-Em desenvolvimento, o app usa o ffmpeg de `vendor/ffmpeg.exe` e, se ele não estiver lá, o do `ffmpeg-static` (versão 6, sem Windows Graphics Capture). Rode `npm run fetch:ffmpeg` uma vez para ter a captura completa.
 
 > [!IMPORTANT]
 > **Status:** o Zinc Studio está em alfa. Ele funciona para gravar, editar e exportar no dia a dia,
@@ -206,7 +253,7 @@ Os instaladores ficam anexados a cada [release no GitHub](https://github.com/adr
 
 | Sistema | Arquivo | Observações |
 |---|---|---|
-| Windows x64 | `Zinc Studio Setup <versão>.exe` | Instalador NSIS; permite escolher a pasta e cria atalho na área de trabalho |
+| Windows x64 | `Zinc Studio_<versão>_x64-setup.exe` | Instalador NSIS, só para o usuário atual (não pede administrador); inclui o `zinc.exe` |
 
 O instalador ainda não é assinado, então o Windows SmartScreen pode pedir confirmação na primeira vez ("Mais informações" › "Executar assim mesmo").
 
@@ -226,9 +273,11 @@ Inspiração de formato para este README: [PhotoCraft](https://github.com/storyt
 O Zinc Studio é distribuído sob a licença [MIT](LICENSE).
 Copyright (c) 2026 Adriano Abreu.
 
-Usa [Electron](https://www.electronjs.org/), [React](https://react.dev/), [Vite](https://vite.dev/),
-[FFmpeg](https://ffmpeg.org/) (builds de [gyan.dev](https://www.gyan.dev/ffmpeg/builds/)), [uiohook-napi](https://github.com/SnosMe/uiohook-napi)
-e [koffi](https://koffi.dev/), cada um sob a sua própria licença. O FFmpeg é distribuído sob a GPL/LGPL.
+Usa [Tauri](https://tauri.app/), [React](https://react.dev/), [Vite](https://vite.dev/),
+[FFmpeg](https://ffmpeg.org/) (builds de [gyan.dev](https://www.gyan.dev/ffmpeg/builds/)), [windows-rs](https://github.com/microsoft/windows-rs)
+e [cpal](https://github.com/RustAudio/cpal), cada um sob a sua própria licença. O FFmpeg é distribuído sob a GPL/LGPL.
+
+A licença MIT cobre o código. Os wallpapers e os conjuntos de cursores vêm do Screen Studio e pertencem aos seus respectivos donos.
 
 <sub>Screen Studio é uma marca de seus respectivos donos. O Zinc Studio é um projeto independente e open source, sem afiliação, patrocínio ou endosso do Screen Studio; o nome é usado apenas para descrever o fluxo de trabalho que serviu de inspiração.</sub>
 

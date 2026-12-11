@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { preloadCursors } from './cursors';
 import { CommandPalette, ConfirmDialog, ContextMenu, type Command, type ConfirmState, type MenuItem, type MenuState } from './controls';
 import { extractDragPatches, type DragPatch } from './dragfix';
 import { exportVideo, loadExportOptions, renderStill, saveExportOptions, type ExportOptions } from './exporter';
@@ -8,12 +9,13 @@ import { Inspector, type Tab } from './Inspector';
 import { loadPresets, lookOf, savePresets, startingLook } from './look';
 import { autoZooms, DEFAULT_ZOOM, finishCursor, removeShakes, simulateCamera, smoothCursor } from './motion';
 import { aspectRatio, drawFrame, layout, outputSize, type FrameInput, type Layout } from './render';
-import { canJoin, editedTime, joinWith, keptLength, migrateEdits, segmentAt, segmentFrom, segmentsAround, sourceTime, splitAt } from './segments';
-import { clicksBetween, loadSounds, playClick, playWhoosh, zoomCues } from './sounds';
+import { canJoin, editedTime, joinWith, keptLength, migrateEdits, musicSpan, segmentAt, segmentFrom, segmentsAround, sourceTime, splitAt } from './segments';
+import { clicksBetween, loadSounds, playClick, playPop, playWhoosh, zoomCues } from './sounds';
 import { StageOverlay } from './StageOverlay';
 import { loadPrefs } from './prefs';
 import { MAX_SCALE, Timeline, type Selection } from './Timeline';
-import type { Edits, Look, Mask, Project, QuickRequest, Segment, Zoom } from './types';
+import { autoSteps, DEFAULT_TUTORIAL, popCues } from './tutorial';
+import type { Edits, Look, Mask, Project, QuickRequest, Segment, Step, Zoom } from './types';
 
 const SKIP = 5;
 const FRAME = 1 / 60;
@@ -28,30 +30,11 @@ function defaultEdits(p: Project, duration: number): Edits {
   };
 }
 
-/** Peak level of the audio track in fixed-size buckets over the whole source. */
-async function audioPeaks(buf: ArrayBuffer, buckets = 4000): Promise<Float32Array | null> {
-  try {
-    const ctx = new OfflineAudioContext(1, 1, 8000);
-    const audio = await ctx.decodeAudioData(buf);
-    const data = audio.getChannelData(0);
-    const out = new Float32Array(buckets);
-    const per = Math.max(1, Math.floor(data.length / buckets));
-    let max = 0;
-    for (let b = 0; b < buckets; b++) {
-      let m = 0;
-      for (let i = b * per, end = Math.min(data.length, i + per); i < end; i += 4) m = Math.max(m, Math.abs(data[i]));
-      out[b] = m;
-      max = Math.max(max, m);
-    }
-    if (max < 1e-4) return null;
-    for (let b = 0; b < buckets; b++) out[b] /= max;
-    return out;
-  } catch {
-    return null; // no audio track
-  }
+/** Peak level of a project file's audio in fixed-size buckets, computed by ffmpeg in the main process. */
+async function audioPeaks(projectId: string, file: string, buckets = 4000): Promise<Float32Array | null> {
+  const peaks = await window.zinc.audioPeaks(projectId, file, buckets).catch(() => null);
+  return peaks ? Float32Array.from(peaks) : null;
 }
-
-const blobUrl = (buf: ArrayBuffer, type: string) => URL.createObjectURL(new Blob([buf], { type }));
 
 type EditorProps = {
   projectId: string;
@@ -66,6 +49,7 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [webcamUrl, setWebcamUrl] = useState<string | null>(null);
   const [musicUrl, setMusicUrl] = useState<string | null>(null);
+  const [musicWave, setMusicWave] = useState<{ peaks: Float32Array | null; duration: number } | null>(null);
   const [peaks, setPeaks] = useState<Float32Array | null>(null);
   const [duration, setDuration] = useState(0);
   const [sourceAspect, setSourceAspect] = useState(16 / 9);
@@ -103,24 +87,20 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
 
   // ---------- load ----------
   useEffect(() => {
-    const urls: string[] = [];
-    window.zinc.loadProject(projectId).then(async ({ project, video, mime }) => {
-      const url = blobUrl(video, mime);
-      urls.push(url);
+    // Media is streamed from disk (zinc-media://), never loaded whole, so long recordings
+    // open as fast as short ones.
+    let live = true;
+    window.zinc.loadProject(projectId).then(({ project, videoFile }) => {
+      if (!live) return;
       setProject(project);
       setName(project.name);
-      setVideoUrl(url);
-      audioPeaks(video.slice(0)).then(setPeaks);
-      if (project.webcam) {
-        const cam = await window.zinc.readProjectFile(project.id, project.webcam.file).catch(() => null);
-        if (cam) {
-          const u = blobUrl(cam, 'video/webm');
-          urls.push(u);
-          setWebcamUrl(u);
-        }
-      }
+      setVideoUrl(window.zinc.mediaUrl(project.id, videoFile));
+      audioPeaks(project.id, videoFile).then((p) => live && setPeaks(p));
+      if (project.webcam) setWebcamUrl(window.zinc.mediaUrl(project.id, project.webcam.file));
     });
-    return () => urls.forEach((u) => URL.revokeObjectURL(u));
+    return () => {
+      live = false;
+    };
   }, [projectId]);
 
   // Clean patches for window drags, where Windows burns its own cursor into the video.
@@ -147,14 +127,14 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
   // Background music, loaded from the project folder.
   const musicFile = edits?.music?.file;
   useEffect(() => {
+    setMusicWave(null);
     if (!musicFile || !project) return setMusicUrl(null);
-    let url: string | null = null;
-    window.zinc.readProjectFile(project.id, musicFile).then((buf) => {
-      url = blobUrl(buf, 'audio/*');
-      setMusicUrl(url);
-    }).catch(() => setMusicUrl(null));
+    let live = true;
+    setMusicUrl(window.zinc.mediaUrl(project.id, musicFile));
+    // The timeline draws the song's waveform.
+    audioPeaks(project.id, musicFile).then((peaks) => live && setMusicWave((w) => ({ peaks, duration: w?.duration ?? 0 })));
     return () => {
-      if (url) URL.revokeObjectURL(url);
+      live = false;
     };
   }, [musicFile, project]);
 
@@ -203,6 +183,11 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
     return () => clearTimeout(id);
   }, [edits, project]);
 
+  // The picked cursor set's images; the preview redraws once they are in.
+  useEffect(() => {
+    if (edits?.cursorPointer) void preloadCursors(edits.cursorPointer).then(() => draw());
+  }, [edits?.cursorPointer]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Custom background image.
   useEffect(() => {
     if (!edits?.customBackground) {
@@ -236,8 +221,10 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
   const zoom = selection?.kind === 'zoom' ? edits?.zooms.find((z) => z.id === selection.id) ?? null : null;
   const segment = selection?.kind === 'segment' ? edits?.segments.find((s) => s.id === selection.id) ?? null : null;
   const mask = selection?.kind === 'mask' ? edits?.masks.find((m) => m.id === selection.id) ?? null : null;
-  // Editing a mask or a fixed zoom focus shows the whole shot, so it can be placed.
-  const flat = !!mask || (!!zoom && !zoom.follow);
+  const step = selection?.kind === 'step' ? edits?.tutorial?.steps.find((s) => s.id === selection.id) ?? null : null;
+  const musicSelected = selection?.kind === 'music' && !!edits?.music;
+  // Editing a mask, a step's selector or a fixed zoom focus shows the whole shot, so it can be placed.
+  const flat = !!mask || !!step || (!!zoom && !zoom.follow);
 
   // ---------- drawing ----------
   const frameInput = useCallback(
@@ -323,11 +310,18 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
       const m = musicRef.current;
       if (m && edits?.music) {
         const e = editedTime(edits.segments, t);
-        const want = m.duration ? e % m.duration : e;
-        m.volume = Math.min(1, edits.music.volume);
-        if (Math.abs(m.currentTime - want) > 0.25) m.currentTime = want;
-        if (play && m.paused) m.play().catch(() => {});
-        if (!play && !m.paused) m.pause();
+        const span = musicSpan(edits.music, keptLength(edits.segments));
+        if (e < span.start || e >= span.end) {
+          if (!m.paused) m.pause();
+        } else {
+          // The song plays from `offset`, looping from its own start if it runs out.
+          const pos = span.offset + (e - span.start);
+          const want = m.duration ? pos % m.duration : pos;
+          m.volume = Math.min(1, edits.music.volume);
+          if (Math.abs(m.currentTime - want) > 0.25) m.currentTime = want;
+          if (play && m.paused) m.play().catch(() => {});
+          if (!play && !m.paused) m.pause();
+        }
       }
     },
     [project, edits],
@@ -383,6 +377,11 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
         if (edits.zoomSound && t > lastClickT.current) {
           const ctx = (audioCtx.current ??= new AudioContext());
           for (const _ of clicksBetween(zoomCues(edits.zooms), lastClickT.current, t)) playWhoosh(ctx, ctx.destination, edits.zoomVolume);
+        }
+        const pops = popCues(edits);
+        if (pops.length && t > lastClickT.current) {
+          const ctx = (audioCtx.current ??= new AudioContext());
+          for (const _ of clicksBetween(pops, lastClickT.current, t)) playPop(ctx, ctx.destination, edits.tutorial?.popVolume ?? DEFAULT_TUTORIAL.popVolume!);
         }
         lastClickT.current = t;
         syncSide(t, true);
@@ -443,6 +442,31 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
     setEdits((e) => e && { ...e, masks: e.masks.map((m) => (m.id === id ? { ...m, ...patch } : m)) });
   const updateSegment = (id: string, patch: Partial<Segment>) =>
     setEdits((e) => e && { ...e, segments: e.segments.map((s) => (s.id === id ? { ...s, ...patch } : s)) });
+  const updateStep = (id: string, patch: Partial<Step>) =>
+    setEdits((e) => e?.tutorial ? { ...e, tutorial: { ...e.tutorial, steps: e.tutorial.steps.map((s) => (s.id === id ? { ...s, ...patch } : s)) } } : e);
+
+  /** One step per click. Steps that land on the same click keep the text already written for them. */
+  const generateSteps = () => {
+    if (!edits || !project) return;
+    const old = edits.tutorial?.steps ?? [];
+    const steps = autoSteps(project.clicks, duration).map((s) => {
+      const same = old.find((o) => Math.abs(o.t - s.t) < 0.3);
+      return same ? { ...s, id: same.id, box: same.box, caption: same.caption, disabled: same.disabled } : s;
+    });
+    set('tutorial', { ...DEFAULT_TUTORIAL, ...edits.tutorial, enabled: true, steps });
+    if (!steps.length) setToast({ text: 'Nenhum clique encontrado nesta gravação.' });
+  };
+
+  const removeStep = (id: string) => {
+    if (!edits?.tutorial) return;
+    set('tutorial', { ...edits.tutorial, steps: edits.tutorial.steps.filter((s) => s.id !== id) });
+    setSelection(null);
+  };
+
+  const selectStep = (s: Step) => {
+    setSelection({ kind: 'step', id: s.id });
+    seek(s.t);
+  };
 
   const addZoomAt = (t: number) => {
     if (!edits) return;
@@ -550,8 +574,12 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
   };
 
   const removeSelected = () => {
-    if (zoom) removeZoom(zoom.id);
+    if (musicSelected) {
+      set('music', null);
+      setSelection(null);
+    } else if (zoom) removeZoom(zoom.id);
     else if (mask) removeMask(mask.id);
+    else if (step) removeStep(step.id);
     else if (segment) removeSegment(segment.id);
   };
 
@@ -651,6 +679,22 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
   // ---------- menus ----------
   const itemMenu = (sel: NonNullable<Selection>): MenuItem[] => {
     if (!edits) return [];
+    if (sel.kind === 'music') {
+      const m = edits.music;
+      if (!m) return [];
+      const total = keptLength(edits.segments);
+      const span = musicSpan(m, total);
+      const at = editedTime(edits.segments, time);
+      return [
+        { label: 'Começar no cursor', disabled: at >= span.end - 0.5, onClick: () => set('music', { ...m, start: at }) },
+        { label: 'Terminar no cursor', disabled: at <= span.start + 0.5, onClick: () => set('music', { ...m, end: at }) },
+        'sep',
+        { label: 'Ocupar o vídeo inteiro', onClick: () => set('music', { ...m, start: undefined, end: undefined, offset: undefined }) },
+        { label: m.fade ? 'Sem entrada e saída suaves' : 'Entrada e saída suaves', onClick: () => set('music', { ...m, fade: !m.fade }) },
+        'sep',
+        { label: 'Remover música', danger: true, onClick: () => { set('music', null); setSelection(null); } },
+      ];
+    }
     if (sel.kind === 'zoom') {
       const z = edits.zooms.find((o) => o.id === sel.id);
       if (!z) return [];
@@ -730,10 +774,11 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
         { id: 'music', group: 'Áudio', label: 'Adicionar música de fundo', run: attachMusic },
         { id: 'keys', group: 'Visual', label: edits.showKeys ? 'Esconder atalhos de teclado' : 'Mostrar atalhos de teclado', run: () => setLook({ showKeys: !edits.showKeys }) },
         { id: 'blur', group: 'Visual', label: edits.motionBlur ? 'Desligar desfoque de movimento' : 'Ligar desfoque de movimento', run: () => setLook({ motionBlur: !edits.motionBlur }) },
-        ...(['bg', 'frame', 'cursor', 'motion', 'audio', 'keys', 'color', 'presets'] as Tab[]).map((t) => ({
+        ...(project?.tracked ? [{ id: 'steps', group: 'Tutorial', label: 'Criar passos pelos cliques', run: generateSteps }] : []),
+        ...(['tutorial', 'bg', 'frame', 'cursor', 'motion', 'audio', 'keys', 'color', 'presets'] as Tab[]).map((t) => ({
           id: `tab-${t}`,
           group: 'Painel',
-          label: { bg: 'Fundo', frame: 'Moldura', cursor: 'Cursor', motion: 'Zoom e movimento', webcam: 'Câmera', audio: 'Áudio', keys: 'Atalhos de teclado', color: 'Cor', presets: 'Predefinições' }[t],
+          label: { tutorial: 'Tutorial', bg: 'Fundo', frame: 'Moldura', cursor: 'Cursor', motion: 'Zoom e movimento', webcam: 'Câmera', audio: 'Áudio', keys: 'Atalhos de teclado', color: 'Cor', presets: 'Predefinições' }[t],
           run: () => {
             setSelection(null);
             setTab(t);
@@ -841,8 +886,10 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
                 box={box}
                 mask={mask}
                 zoom={zoom}
+                step={step}
                 onMask={(p) => mask && updateMask(mask.id, p)}
                 onZoom={(p) => zoom && updateZoom(zoom.id, p)}
+                onStep={(p) => step && updateStep(step.id, p)}
               />
             )}
           </div>
@@ -850,6 +897,7 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
             <video
               ref={videoRef}
               src={videoUrl}
+              crossOrigin="anonymous"
               className="hidden-video"
               onLoadedMetadata={onMeta}
               onLoadedData={() => draw()}
@@ -857,8 +905,11 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
               playsInline
             />
           )}
-          {webcamUrl && <video ref={webcamRef} src={webcamUrl} className="hidden-video" muted playsInline onSeeked={() => draw()} onLoadedData={() => draw()} />}
-          {musicUrl && <audio ref={musicRef} src={musicUrl} loop />}
+          {webcamUrl && <video ref={webcamRef} src={webcamUrl} crossOrigin="anonymous" className="hidden-video" muted playsInline onSeeked={() => draw()} onLoadedData={() => draw()} />}
+          {musicUrl && <audio ref={musicRef} src={musicUrl} crossOrigin="anonymous" loop onLoadedMetadata={(e) => {
+            const duration = e.currentTarget.duration;
+            setMusicWave((w) => ({ peaks: w?.peaks ?? null, duration }));
+          }} />}
         </div>
 
         {edits && project && (
@@ -871,6 +922,7 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
             setLook={setLook}
             onAutoZooms={() => set('zooms', autoZooms(project.clicks, duration))}
             onAttachMusic={attachMusic}
+            musicSelected={musicSelected}
             zoom={zoom}
             segment={segment}
             mask={mask}
@@ -895,6 +947,13 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
               duplicate: () => mask && duplicateMask(mask),
               remove: () => mask && removeMask(mask.id),
             }}
+            step={step}
+            stepActions={{
+              update: (p) => step && updateStep(step.id, p),
+              remove: () => step && removeStep(step.id),
+            }}
+            onGenerateSteps={generateSteps}
+            onSelectStep={selectStep}
           />
         )}
       </div>
@@ -960,12 +1019,14 @@ export function Editor({ projectId, onClose, quickExport, onQuickHandled }: Edit
             edits={edits}
             clicks={project?.clicks ?? []}
             peaks={peaks}
+            musicWave={musicWave && musicWave.duration > 0 ? musicWave : null}
             selection={selection}
             onScale={setTlScale}
             onSeek={seek}
             onSegments={(segments) => set('segments', segments)}
             onZooms={(zooms) => set('zooms', zooms)}
             onMasks={(masks) => set('masks', masks)}
+            onMusic={(music) => set('music', music)}
             onSelect={setSelection}
             onAddZoom={addZoomAt}
             onAddMask={(t) => addMaskAt(t)}
