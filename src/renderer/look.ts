@@ -1,3 +1,4 @@
+import { DEFAULT_SILK } from './silk';
 import type { Edits, Look } from './types';
 
 export const DEFAULT_LOOK: Look = {
@@ -8,6 +9,7 @@ export const DEFAULT_LOOK: Look = {
   bgGradient: ['#6366f1', '#ec4899'],
   bgAngle: 135,
   bgBlur: 0,
+  silk: DEFAULT_SILK,
   padding: 0.07,
   radius: 18,
   shadow: 0.8,
@@ -30,6 +32,7 @@ export const DEFAULT_LOOK: Look = {
   cursorMotion: 'smooth',
   cursorSize: 1,
   cursorStyle: 'arrow-dark',
+  cursorPointer: 'macos/pointer-1',
   hideIdleCursor: false,
   idleDelay: 2,
   loopCursor: false,
@@ -81,7 +84,7 @@ export function startingLook(): Look {
   const s = loadPresets();
   const preset = s.presets.find((p) => p.id === s.defaultId);
   const base = s.useLast && s.last ? s.last : preset?.look;
-  return { ...DEFAULT_LOOK, ...base, camera: { ...DEFAULT_LOOK.camera, ...base?.camera } };
+  return { ...DEFAULT_LOOK, ...base, camera: { ...DEFAULT_LOOK.camera, ...base?.camera }, silk: { ...DEFAULT_LOOK.silk, ...base?.silk } };
 }
 
 const hex = (n: number) => Math.round(n).toString(16).padStart(2, '0');

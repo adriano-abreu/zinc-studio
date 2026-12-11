@@ -1,0 +1,19 @@
+[package]
+name = "zinc-cli"
+version = "0.4.0"
+description = "Linha de comando do Zinc Studio: grave, liste e exporte vídeos por scripts ou agentes de IA."
+authors = ["Adriano Abreu"]
+license = "MIT"
+edition = "2021"
+
+[[bin]]
+name = "zinc"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

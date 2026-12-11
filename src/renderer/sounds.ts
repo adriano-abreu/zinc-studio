@@ -43,6 +43,40 @@ export const playClick = (ctx: AudioContext, dest: AudioNode, volume: number) =>
 /** The "whoosh" for zooming in. */
 export const playWhoosh = (ctx: AudioContext, dest: AudioNode, volume: number) => playSample(ctx, dest, whooshUrl, volume);
 
+/**
+ * A soft "pop" for a tutorial step's selector and caption appearing: a short sine that
+ * bends upward like a bubble, with a tiny tick on the attack. Synthesized, so it needs
+ * no file and sounds the same in the preview and the export.
+ */
+export function playPop(ctx: AudioContext, dest: AudioNode, volume: number) {
+  if (volume <= 0) return;
+  const t = ctx.currentTime;
+  const out = ctx.createGain();
+  out.gain.setValueAtTime(0.0001, t);
+  out.gain.exponentialRampToValueAtTime(volume * 0.8, t + 0.004);
+  out.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
+  out.connect(dest);
+
+  const body = ctx.createOscillator();
+  body.type = 'sine';
+  body.frequency.setValueAtTime(420, t);
+  body.frequency.exponentialRampToValueAtTime(980, t + 0.035);
+  body.frequency.exponentialRampToValueAtTime(760, t + 0.11);
+  body.connect(out);
+  body.start(t);
+  body.stop(t + 0.12);
+
+  const tick = ctx.createOscillator();
+  tick.type = 'triangle';
+  tick.frequency.value = 2600;
+  const tickEnv = ctx.createGain();
+  tickEnv.gain.setValueAtTime(0.25, t);
+  tickEnv.gain.exponentialRampToValueAtTime(0.0001, t + 0.012);
+  tick.connect(tickEnv).connect(out);
+  tick.start(t);
+  tick.stop(t + 0.015);
+}
+
 /** Clicks whose time falls in (from, to], for firing sounds as playback passes them. */
 export function clicksBetween<T extends { t: number }>(clicks: T[], from: number, to: number): T[] {
   if (to <= from || to - from > 0.5) return [];

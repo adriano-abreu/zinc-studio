@@ -84,6 +84,7 @@ export async function extractDragPatches(
   const video = document.createElement('video');
   video.muted = true;
   video.preload = 'auto';
+  video.crossOrigin = 'anonymous'; // getImageData needs an untainted canvas
   video.src = url;
   await new Promise<void>((resolve, reject) => {
     video.onloadeddata = () => resolve();

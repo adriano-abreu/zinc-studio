@@ -1,5 +1,5 @@
 import { DEFAULT_LOOK } from './look';
-import type { Edits, Segment } from './types';
+import type { Edits, Music, Segment } from './types';
 
 /** Shortest piece a cut or trim may leave behind. */
 export const MIN_SEGMENT = 0.25;
@@ -19,6 +19,7 @@ export function migrateEdits(e: OldEdits, duration: number): Edits {
     ...(clickRipple === false ? { clickEffect: 'none' as const } : {}),
     ...rest,
     camera: { ...DEFAULT_LOOK.camera, ...rest.camera },
+    silk: { ...DEFAULT_LOOK.silk, ...rest.silk },
     zooms: rest.zooms ?? [],
     masks: rest.masks ?? [],
     music: rest.music ?? null,
@@ -75,6 +76,13 @@ export function sourceTime(segs: Segment[], e: number, preferEnd = false): numbe
   }
   const last = segs[segs.length - 1];
   return last ? last.end : 0;
+}
+
+/** Where the music sits in an edited video `length` seconds long, with its defaults filled in. */
+export function musicSpan(m: Music, length: number) {
+  const start = Math.min(Math.max(0, m.start ?? 0), Math.max(0, length - 0.05));
+  const end = Math.max(start + 0.05, Math.min(m.end ?? length, length));
+  return { start, end, offset: Math.max(0, m.offset ?? 0) };
 }
 
 /** Cut the segment under `t` in two. Returns null when there is nothing to cut. */
