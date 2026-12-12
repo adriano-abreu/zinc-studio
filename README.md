@@ -16,7 +16,6 @@
   <img alt="Windows 10 · 11" src="https://img.shields.io/badge/Windows%2010%20%C2%B7%2011-nativo-2f7bf5?style=flat-square&logo=windows">
   <img alt="Licença: MIT" src="https://img.shields.io/badge/licen%C3%A7a-MIT-3a3a3a?style=flat-square">
   <img alt="Status: alfa" src="https://img.shields.io/badge/status-alfa-d69e2e?style=flat-square">
-  <img alt="Feito com IA" src="https://img.shields.io/badge/feito%20com-Claude%20Code-d97757?style=flat-square&logo=anthropic&logoColor=white">
 </p>
 
 <p align="center">
@@ -34,8 +33,7 @@
 
 > [!NOTE]
 > **O Zinc Studio nasceu como um experimento:** recriar, com a ajuda de IA, a experiência de um gravador
-> de tela "premium" do macOS no Windows. Todo o código foi escrito do zero, em pares com o
-> [Claude Code](https://claude.com/claude-code).
+> de tela "premium" do macOS no Windows. Todo o código foi escrito do zero.
 
 > [!TIP]
 > **Novidade na 0.4.0: o Zinc Studio agora é em Rust.** A parte nativa, que era Electron, foi reescrita em
@@ -260,9 +258,9 @@ O instalador ainda não é assinado, então o Windows SmartScreen pode pedir con
 ## Feito com IA
 
 O Zinc Studio é um projeto feito em pares com IA: a arquitetura, o motor de movimento, a captura nativa e a interface
-foram escritos conversando com o [Claude Code](https://claude.com/claude-code), a partir da ideia de trazer para o
+foram escritos conversando com um assistente de código, a partir da ideia de trazer para o
 Windows o fluxo de trabalho do [Screen Studio](https://screen.studio/). É uma prova do que dá para construir hoje com
-uma boa ideia, curiosidade e um assistente de código.
+uma boa ideia, curiosidade e IA.
 
 Inspiração de formato para este README: [PhotoCraft](https://github.com/storytold/photocraft).
 
@@ -282,7 +280,7 @@ A licença MIT cobre o código. Os wallpapers e os conjuntos de cursores vêm do
 <sub>Screen Studio é uma marca de seus respectivos donos. O Zinc Studio é um projeto independente e open source, sem afiliação, patrocínio ou endosso do Screen Studio; o nome é usado apenas para descrever o fluxo de trabalho que serviu de inspiração.</sub>
 
 <p align="center">
-  <sub>Feito por <a href="https://github.com/adriano-abreu">Adriano Abreu</a> com o <a href="https://claude.com/claude-code">Claude Code</a>.</sub>
+  <sub>Feito por <a href="https://github.com/adriano-abreu">Adriano Abreu</a>.</sub>
 </p>
 
 ## Histórico de estrelas
