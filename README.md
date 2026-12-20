@@ -26,13 +26,13 @@
   <a href="#linha-de-comando-para-ias">Linha de comando</a> ·
   <a href="#comece-agora">Comece agora</a> ·
   <a href="#downloads">Downloads</a> ·
-  <a href="#feito-com-ia">Feito com IA</a>
+  <a href="#inspiração">Inspiração</a>
 </p>
 
 <br>
 
 > [!NOTE]
-> **O Zinc Studio nasceu como um experimento:** recriar, com a ajuda de IA, a experiência de um gravador
+> **O Zinc Studio nasceu como um experimento:** recriar a experiência de um gravador
 > de tela "premium" do macOS no Windows. Todo o código foi escrito do zero.
 
 > [!TIP]
@@ -255,12 +255,9 @@ Os instaladores ficam anexados a cada [release no GitHub](https://github.com/adr
 
 O instalador ainda não é assinado, então o Windows SmartScreen pode pedir confirmação na primeira vez ("Mais informações" › "Executar assim mesmo").
 
-## Feito com IA
+## Inspiração
 
-O Zinc Studio é um projeto feito em pares com IA: a arquitetura, o motor de movimento, a captura nativa e a interface
-foram escritos conversando com um assistente de código, a partir da ideia de trazer para o
-Windows o fluxo de trabalho do [Screen Studio](https://screen.studio/). É uma prova do que dá para construir hoje com
-uma boa ideia, curiosidade e IA.
+O Zinc Studio nasceu da ideia de trazer para o Windows o fluxo de trabalho do [Screen Studio](https://screen.studio/).
 
 Inspiração de formato para este README: [PhotoCraft](https://github.com/storytold/photocraft).
 
